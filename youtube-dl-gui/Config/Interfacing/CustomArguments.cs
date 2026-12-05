@@ -47,8 +47,14 @@ internal static class CustomArguments {
     internal static bool TryWriteArgsFile(IEnumerable<string> Arguments, out string Error) {
         Error = string.Empty;
         string TempPath = ArgsFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool OwnsTemp = false;
         try {
-            System.IO.File.WriteAllLines(TempPath, Arguments);
+            using (System.IO.FileStream output = new(TempPath, System.IO.FileMode.CreateNew,
+                    System.IO.FileAccess.Write, System.IO.FileShare.None)) {
+                OwnsTemp = true;
+                BatchHelper.WriteBoundedSavedArgumentLines(output, Arguments);
+                output.Flush(true);
+            }
             if (System.IO.File.Exists(ArgsFilePath)) {
                 System.IO.File.Replace(TempPath, ArgsFilePath, null);
             }
@@ -57,13 +63,13 @@ internal static class CustomArguments {
             }
             return true;
         }
-        catch (Exception ex) when (ex is System.IO.IOException
+        catch (Exception ex) when (ex is System.IO.IOException or System.IO.InvalidDataException
                                 or UnauthorizedAccessException
                                 or System.Security.SecurityException
                                 or ArgumentException
                                 or NotSupportedException) {
             Error = $"Could not write args.txt at '{ArgsFilePath}': {ex.Message}";
-            try { if (System.IO.File.Exists(TempPath)) System.IO.File.Delete(TempPath); } catch { }
+            try { if (OwnsTemp && System.IO.File.Exists(TempPath)) System.IO.File.Delete(TempPath); } catch { }
             return false;
         }
     }

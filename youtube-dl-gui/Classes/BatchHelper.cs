@@ -122,6 +122,41 @@ public static class BatchHelper {
         }
     }
 
+    // Serialize with the same physical line, encoded byte and character
+    // budgets as the reader. Do not publish a file that the next startup
+    // cannot read; callers own a new staging file and preserve the old file.
+    internal static void WriteBoundedSavedArgumentLines(Stream output, IEnumerable<string> arguments,
+            int maxBytes, int maxLines, int maxLineCharacters) {
+        if (maxBytes < 1 || maxBytes > 8 * 1024 * 1024
+            || maxLines < 1 || maxLines > 10000
+            || maxLineCharacters < 1 || maxLineCharacters > 32768)
+            throw new ArgumentOutOfRangeException("Saved argument history limits");
+        UTF8Encoding encoding = new(false);
+        int remaining = maxBytes;
+        int lines = 0;
+        using StreamWriter writer = new(output, encoding, 1024, true);
+        foreach (string argument in arguments) {
+            string value = argument ?? string.Empty;
+            if (++lines > maxLines)
+                throw new InvalidDataException($"Saved argument history exceeds the {maxLines} line limit.");
+            if (value.Length > maxLineCharacters)
+                throw new InvalidDataException($"Saved argument history exceeds the {maxLineCharacters} character limit per line.");
+            if (value.IndexOf('\r') >= 0 || value.IndexOf('\n') >= 0)
+                throw new InvalidDataException("A saved argument contains a line break; use one argument entry per line.");
+            int bytes = encoding.GetByteCount(value) + encoding.GetByteCount(writer.NewLine);
+            if (bytes > remaining)
+                throw new InvalidDataException($"Saved argument history exceeds the {maxBytes} byte limit.");
+            writer.WriteLine(value);
+            remaining -= bytes;
+        }
+    }
+
+    internal static void WriteBoundedSavedArgumentLines(Stream output, IEnumerable<string> arguments) =>
+        WriteBoundedSavedArgumentLines(output, arguments,
+            ReadImportLimit("ImportMaxBytes", DefaultImportMaxBytes, 4096, 8 * 1024 * 1024),
+            ReadImportLimit("ImportMaxLines", DefaultImportMaxLines, 1, 10000),
+            ReadImportLimit("ArgumentImportMaxCharacters", DefaultArgumentImportMaxCharacters, 256, 32768));
+
     internal static bool TryReadImportArguments(string fileName, out string arguments, out string error) {
         arguments = string.Empty;
         error = string.Empty;

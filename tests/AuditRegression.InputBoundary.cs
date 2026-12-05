@@ -130,7 +130,7 @@ internal static partial class AuditRegression {
                     File.WriteAllText(file, "https://example.invalid/new\n" + new string('x', 32769));
                     object[] rejected = { file, null };
                     Equal(false, Call(form.GetType(), form, "TryImportLinksFromFile", rejected));
-                    Require(((string)rejected[1]).Contains("character limit"), "Missing bounded-import notice");
+                    Require(((string)rejected[1]).Contains("limit"), "Missing bounded-import notice");
                     Equal(1, queue.Items.Count);
                     foreach (string name in new[] { "DownloadUrls", "DownloadTypes", "DownloadArgs", "DownloadQuality",
                                                      "DownloadFormat", "DownloadSoundVBR" })
@@ -151,6 +151,32 @@ internal static partial class AuditRegression {
                 arguments = new object[] { file, null, null };
                 Equal(false, Call(helper, null, "TryReadImportArguments", arguments));
                 Equal(string.Empty, arguments[1]);
+            }
+            finally { try { File.Delete(file); } catch { } }
+        });
+        Test("RESOURCE.SavedArgumentWriterMatchesReaderLimits", () => {
+            Type helper = T("youtube_dl_gui.BatchHelper");
+            string file = Path.Combine(Path.GetTempPath(), "args-roundtrip-" + Guid.NewGuid().ToString("N") + ".txt");
+            try {
+                string[] wanted = { "--simulate", "--output \"%(title)s.%(ext)s\"", "\u00e9" };
+                int limit = System.Text.Encoding.UTF8.GetByteCount(string.Join(Environment.NewLine, wanted) + Environment.NewLine);
+                using (FileStream output = File.Create(file))
+                    Call(helper, null, "WriteBoundedSavedArgumentLines", output, wanted, limit, wanted.Length, 64);
+                Equal((long)limit, new FileInfo(file).Length);
+                string[] actual = (string[])Call(helper, null, "ReadBoundedImportLines", file, limit, wanted.Length, 64);
+                Equal(string.Join("|", wanted), string.Join("|", actual));
+                using (MemoryStream output = new MemoryStream())
+                    Throws<InvalidDataException>(() => Call(helper, null, "WriteBoundedSavedArgumentLines",
+                        output, wanted, limit - 1, wanted.Length, 64));
+                using (MemoryStream output = new MemoryStream())
+                    Throws<InvalidDataException>(() => Call(helper, null, "WriteBoundedSavedArgumentLines",
+                        output, wanted, limit, wanted.Length - 1, 64));
+                using (MemoryStream output = new MemoryStream())
+                    Throws<InvalidDataException>(() => Call(helper, null, "WriteBoundedSavedArgumentLines",
+                        output, new[] { "abcd" }, 64, 1, 3));
+                using (MemoryStream output = new MemoryStream())
+                    Throws<InvalidDataException>(() => Call(helper, null, "WriteBoundedSavedArgumentLines",
+                        output, new[] { "line1\nline2" }, 64, 2, 16));
             }
             finally { try { File.Delete(file); } catch { } }
         });

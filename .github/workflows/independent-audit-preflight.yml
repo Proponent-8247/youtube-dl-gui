@@ -90,6 +90,10 @@ jobs:
     steps:
       - name: Check out exact policy-matching candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           ref: ${{ needs.policy.outputs.candidate_sha }}
           fetch-depth: 0
@@ -101,6 +105,8 @@ jobs:
           if ($env:EXPECTED_CANDIDATE -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate identity.' }
           $actual = (git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_CANDIDATE) { throw 'Wrong checkout.' }
+          git config --local core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retain exact Git source byte policy.' }
           if (![string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'Repository token exposed to candidate worker.' }
           if ((Test-Path .audit-repairs.json) -or (Test-Path .audit-patch-request.json)) { throw 'Unapplied repair request.' }
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
@@ -129,5 +135,85 @@ jobs:
           path: |
             independent-worker-evidence/
             Release/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Upload release-only candidate package for separate byte inspection
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-release-${{ needs.policy.outputs.candidate_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: Release/
+          if-no-files-found: error
+          retention-days: 30
+
+  inspect-package:
+    name: Independently inspect candidate package bytes (not runtime attestation)
+    needs: [policy, windows-worker]
+    if: ${{ needs.policy.result == 'success' && needs.windows-worker.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CANDIDATE_SHA: ${{ needs.policy.outputs.candidate_sha }}
+      RELEASE_ARTIFACT: candidate-release-${{ needs.policy.outputs.candidate_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Check out only the dispatched master verifier revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify trusted checker and collect canonical Git objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/master
+          test "$GITHUB_WORKFLOW_REF" = 'Proponent-8247/youtube-dl-gui/.github/workflows/independent-audit-preflight.yml@refs/heads/master'
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git hash-object .github/scripts/verify_release.py)" = '8067826b3e9a9ddbcefb45d377ef8dd1ac06c5e0'
+          test "$(git hash-object .github/scripts/test_verify_release.py)" = 'dd93a3cb28f8135ef54f6a76123f1fb086dd4ba1'
+          python3 -m unittest discover -s .github/scripts -p test_verify_release.py -v
+          mkdir -p "$RUNNER_TEMP/independent-package/evidence"
+          git clone --bare --no-tags --single-branch --branch remediation/whole-repo-20261016 https://github.com/Proponent-8247/youtube-dl-gui.git "$RUNNER_TEMP/independent-package/source.git"
+          git --git-dir="$RUNNER_TEMP/independent-package/source.git" cat-file -e "$CANDIDATE_SHA^{commit}"
+      - name: Download only the run-specific release archive without extracting
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/independent-package"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" > "$base/artifacts.json"
+          python3 - "$base/artifacts.json" "$base/evidence/artifact.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          pages = json.loads(Path(sys.argv[1]).read_text())
+          matches = [a for p in pages for a in p['artifacts'] if a['name'] == os.environ['RELEASE_ARTIFACT']]
+          if len(matches) != 1 or matches[0]['expired'] or not 0 < matches[0]['size_in_bytes'] <= 64 * 1024 * 1024:
+              raise SystemExit('Missing, ambiguous, expired or oversized candidate release archive')
+          artifact = matches[0]
+          if type(artifact['id']) is not int or artifact['id'] <= 0:
+              raise SystemExit('Invalid artifact ID')
+          Path(sys.argv[2]).write_text(json.dumps(artifact, indent=2))
+          PY
+          artifact_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["id"])' "$base/evidence/artifact.json")
+          (ulimit -f 65536; timeout 90s gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" > "$base/candidate.zip")
+          test "$(stat -c %s "$base/candidate.zip")" -le 67108864
+      - name: Compare package contents with pinned Git source bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/independent-package"
+          printf '%s\n' "$GITHUB_SHA" > "$base/evidence/master-verifier-commit.txt"
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > "$base/evidence/run.txt"
+          python3 -I .github/scripts/verify_release.py --repo "$base/source.git" --candidate-sha "$CANDIDATE_SHA" --version 3.3.0-2 --artifact "$base/candidate.zip" -troubleshoot > "$base/evidence/package-receipt.json"
+      - name: Retain independent package inspection evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: independent-package-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-package/evidence/
           if-no-files-found: warn
           retention-days: 30

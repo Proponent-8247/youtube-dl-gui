@@ -212,19 +212,12 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
         if (ofd.ShowDialog() != DialogResult.OK || !System.IO.File.Exists(ofd.FileName)) {
             return;
         }
-        try {
-            string FileArguments = System.IO.File.ReadAllText(ofd.FileName).Trim(' ').Replace('\r', ' ').Replace('\n', ' ').Trim(' ');
-            cbArguments.Text = FileArguments;
-        }
-        catch (Exception ex) when (ex is System.IO.IOException
-                                or UnauthorizedAccessException
-                                or System.Security.SecurityException
-                                or ArgumentException
-                                or NotSupportedException) {
-            string Error = $"Could not read arguments from '{ofd.FileName}': {ex.Message}";
+        if (!BatchHelper.TryReadImportArguments(ofd.FileName, out string FileArguments, out string Error)) {
             Log.Write(Error);
             Log.MessageBox(Error);
+            return;
         }
+        cbArguments.Text = FileArguments;
     }
 
     private void lvBatchDownloadQueue_KeyDown(object sender, KeyEventArgs e) {
@@ -576,28 +569,15 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
     }
 
     private bool TryImportLinksFromFile(string FileName, out string Error) {
-        Error = string.Empty;
-        List<string> Links = [];
-        int LineNumber = 1;
-        try {
-            using System.IO.StreamReader Reader = new(FileName);
-            string? CurrentLine;
-            while ((CurrentLine = Reader.ReadLine()) is not null) {
-                Links.Add(CurrentLine);
-                LineNumber++;
-            }
-        }
-        catch (Exception ex) when (ex is System.IO.IOException
-                                or UnauthorizedAccessException
-                                or System.Security.SecurityException
-                                or ArgumentException
-                                or NotSupportedException) {
-            Error = $"Could not import '{FileName}' near line {LineNumber}: {ex.Message}";
+        // Read and validate the whole bounded file before changing any queue list.
+        if (!BatchHelper.TryReadImportLinks(FileName, out string[] Links, out Error))
             return false;
+        lvBatchDownloadQueue.BeginUpdate();
+        try {
+            foreach (string Link in Links) AddItemToList(Link);
         }
-
-        foreach (string Link in Links) {
-            AddItemToList(Link);
+        finally {
+            lvBatchDownloadQueue.EndUpdate();
         }
         return true;
     }

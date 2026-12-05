@@ -32,8 +32,7 @@ internal static class CustomArguments {
                 Error = $"args.txt does not exist: {ArgsFilePath}";
                 return false;
             }
-            Arguments = System.IO.File.ReadAllLines(ArgsFilePath);
-            return true;
+            return BatchHelper.TryReadSavedArgumentLines(ArgsFilePath, out Arguments, out Error);
         }
         catch (Exception ex) when (ex is System.IO.IOException
                                 or UnauthorizedAccessException

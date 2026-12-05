@@ -1,5 +1,6 @@
 ﻿#nullable enable
 namespace youtube_dl_gui;
+using System.IO;
 /// <summary>
 /// Contains batch-process helpers
 /// </summary>
@@ -16,4 +17,127 @@ public static class BatchHelper {
     /// Allocates a readable identifier that remains unique for independent batches started in the same second.
     /// </summary>
     public static string CreateBatchId() => $"{CurrentTime}-{Guid.NewGuid():N}";
+
+    internal const int DefaultImportMaxBytes = 2 * 1024 * 1024;
+    internal const int DefaultImportMaxLines = 2000;
+    internal const int DefaultImportMaxLineCharacters = 8192;
+    internal const int DefaultArgumentImportMaxBytes = 64 * 1024;
+    internal const int DefaultArgumentImportMaxCharacters = 16384;
+
+    private static int ReadImportLimit(string key, int fallback, int minimum, int maximum) {
+        int configured = IniProvider.Read(0, fallback, "Batch", key);
+        return configured >= minimum && configured <= maximum ? configured : fallback;
+    }
+
+    // Check the opened file, not a separate FileInfo snapshot. FileShare.Read
+    // excludes concurrent writers on Windows; the loop enforces the same byte
+    // limit even if the source changes or reports an inaccurate length.
+    internal static string ReadBoundedImportText(string fileName, int maxBytes) {
+        if (maxBytes < 1 || maxBytes > 8 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(maxBytes));
+        using FileStream input = new(fileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length > maxBytes)
+            throw new InvalidDataException($"Import exceeds the {maxBytes} byte limit.");
+        using MemoryStream bounded = new();
+        byte[] buffer = new byte[8192];
+        int remaining = maxBytes;
+        while (true) {
+            int read = input.Read(buffer, 0, Math.Min(buffer.Length, remaining + 1));
+            if (read == 0) break;
+            if (read > remaining)
+                throw new InvalidDataException($"Import exceeds the {maxBytes} byte limit.");
+            bounded.Write(buffer, 0, read);
+            remaining -= read;
+        }
+        bounded.Position = 0;
+        // Match File.ReadAllText's default UTF-8 and BOM detection, including
+        // UTF-16 files. The input is already bounded before decoding.
+        using StreamReader reader = new(bounded, Encoding.UTF8, true);
+        return reader.ReadToEnd();
+    }
+
+    internal static string[] ReadBoundedImportLines(string fileName, int maxBytes,
+            int maxLines, int maxLineCharacters) {
+        if (maxLines < 1 || maxLines > 10000)
+            throw new ArgumentOutOfRangeException(nameof(maxLines));
+        if (maxLineCharacters < 1 || maxLineCharacters > 32768)
+            throw new ArgumentOutOfRangeException(nameof(maxLineCharacters));
+        string text = ReadBoundedImportText(fileName, maxBytes);
+        List<string> lines = new();
+        int start = 0;
+        void AddLine(int end) {
+            if (lines.Count >= maxLines)
+                throw new InvalidDataException($"Import exceeds the {maxLines} line limit.");
+            if (end - start > maxLineCharacters)
+                throw new InvalidDataException($"Import line {lines.Count + 1} exceeds the {maxLineCharacters} character limit.");
+            lines.Add(text.Substring(start, end - start));
+        }
+        for (int i = 0; i < text.Length; i++) {
+            if (text[i] == '\r' || text[i] == '\n') {
+                AddLine(i);
+                if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                start = i + 1;
+            }
+            else if (i - start >= maxLineCharacters) {
+                throw new InvalidDataException($"Import line {lines.Count + 1} exceeds the {maxLineCharacters} character limit.");
+            }
+        }
+        if (start < text.Length) AddLine(text.Length);
+        return lines.ToArray();
+    }
+
+    private static bool IsImportFailure(Exception ex) =>
+        ex is IOException or InvalidDataException or UnauthorizedAccessException
+           or System.Security.SecurityException or ArgumentException or NotSupportedException;
+
+    internal static bool TryReadImportLinks(string fileName, out string[] lines, out string error) {
+        lines = [];
+        error = string.Empty;
+        try {
+            lines = ReadBoundedImportLines(fileName,
+                ReadImportLimit("ImportMaxBytes", DefaultImportMaxBytes, 4096, 8 * 1024 * 1024),
+                ReadImportLimit("ImportMaxLines", DefaultImportMaxLines, 1, 10000),
+                ReadImportLimit("ImportMaxLineCharacters", DefaultImportMaxLineCharacters, 256, 32768));
+            return true;
+        }
+        catch (Exception ex) when (IsImportFailure(ex)) {
+            error = "Could not import batch links: " + ex.Message;
+            return false;
+        }
+    }
+
+    internal static bool TryReadSavedArgumentLines(string fileName, out string[] lines, out string error) {
+        lines = [];
+        error = string.Empty;
+        try {
+            lines = ReadBoundedImportLines(fileName,
+                ReadImportLimit("ImportMaxBytes", DefaultImportMaxBytes, 4096, 8 * 1024 * 1024),
+                ReadImportLimit("ImportMaxLines", DefaultImportMaxLines, 1, 10000),
+                ReadImportLimit("ArgumentImportMaxCharacters", DefaultArgumentImportMaxCharacters, 256, 32768));
+            return true;
+        }
+        catch (Exception ex) when (IsImportFailure(ex)) {
+            error = "Could not import saved arguments: " + ex.Message;
+            return false;
+        }
+    }
+
+    internal static bool TryReadImportArguments(string fileName, out string arguments, out string error) {
+        arguments = string.Empty;
+        error = string.Empty;
+        try {
+            string text = ReadBoundedImportText(fileName,
+                ReadImportLimit("ArgumentImportMaxBytes", DefaultArgumentImportMaxBytes, 4096, 128 * 1024));
+            int limit = ReadImportLimit("ArgumentImportMaxCharacters", DefaultArgumentImportMaxCharacters, 256, 32768);
+            if (text.Length > limit)
+                throw new InvalidDataException($"Argument import exceeds the {limit} character limit.");
+            arguments = text.Trim(' ').Replace('\r', ' ').Replace('\n', ' ').Trim(' ');
+            return true;
+        }
+        catch (Exception ex) when (IsImportFailure(ex)) {
+            error = "Could not import arguments: " + ex.Message;
+            return false;
+        }
+    }
+
 }

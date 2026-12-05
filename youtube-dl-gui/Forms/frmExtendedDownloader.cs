@@ -2036,25 +2036,12 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
             return [];
         }
 
-        try {
-            FileInfo Info = new(OFD.FileName);
-            if (!Info.Exists || Info.Length < 3) {
-                return [];
-            }
-
-            string FileData = File.ReadAllText(OFD.FileName);
-            return FileData.Replace("\r\n", "\n").Split('\n');
-        }
-        catch (Exception ex) when (ex is IOException
-                                or UnauthorizedAccessException
-                                or System.Security.SecurityException
-                                or ArgumentException
-                                or NotSupportedException) {
-            string Error = $"Could not import links from '{OFD.FileName}': {ex.Message}";
+        if (!BatchHelper.TryReadImportLinks(OFD.FileName, out string[] Links, out string Error)) {
             Log.Write(Error);
             Log.MessageBox(Error);
             return [];
         }
+        return Links;
     }
     private void lvQueuedMedia_SelectedIndexChanged(object sender, EventArgs e) {
         ExtendedMediaDetails? Details;

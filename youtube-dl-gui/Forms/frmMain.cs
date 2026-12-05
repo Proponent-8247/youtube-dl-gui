@@ -1003,11 +1003,12 @@ public partial class frmMain : LocalizedForm {
         string BatchTime = BatchHelper.CurrentTime;
 
         StartBatchWorker(() => {
-            if (System.IO.File.Exists(TextFile)) {
-                string[] ReadFile = System.IO.File.ReadAllLines(TextFile);
-                if (ReadFile.Length == 0) {
-                    return;
-                }
+            if (!BatchHelper.TryReadImportLinks(TextFile, out string[] ReadFile, out string ImportError)) {
+                Log.Write(ImportError);
+                Log.MessageBox(ImportError);
+                return;
+            }
+            if (ReadFile.Length > 0) {
                 for (int i = 0; i < ReadFile.Length; i++) {
                     string URL = ReadFile[i].Trim();
                     if (URL.IsNullEmptyWhitespace()) {

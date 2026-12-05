@@ -33,3 +33,22 @@ VisibleLogMaxCharacters=1048576
 ```
 
 Allowed range: 16,384 to 4,194,304 UTF-16 characters; invalid, absent or out-of-range values use 1,048,576. Overflow retains recent entries and the newest message, rotates to a smaller recent window, and displays a clear truncation notice. A single oversized message is clipped before appending to the WinForms control. Overflow scrolls to the newest retained entry. The separately bounded session export remains available; it is not unlimited. This change does not modify active download queues or cap exception tabs, which remain separate work. Regression RESOURCE.VisibleLogRetentionIsBoundedAndPreservesNewestDiagnostics exercises the actual log form as well as the helper; exact-source Windows execution remains required.
+
+### P002 batch import budgets
+
+All three link-file entrypoints (main form worker, Batch Downloader, Extended Downloader) validate a bounded input before adding or starting any download. Explicit argument-file imports and saved args.txt reads also use the bounded helpers. Physical lines, including blank lines, count toward the line limit; normal CR/LF/CRLF and BOM encoding detection are preserved. Rejections display a reason rather than silently truncating. The legacy queue remains unchanged for a rejected file, including a file with valid entries before an over-limit entry. Input is opened read-only with FileShare.Read and actual bytes read are bounded even if the file size changes.
+
+Optional INI settings:
+
+```ini
+[Batch]
+ImportMaxBytes=2097152
+ImportMaxLines=2000
+ImportMaxLineCharacters=8192
+ArgumentImportMaxBytes=65536
+ArgumentImportMaxCharacters=16384
+```
+
+Valid ranges respectively: 4096–8388608 bytes, 1–10000 lines, 256–32768 characters per link line, 4096–131072 bytes for a single argument file, 256–32768 characters for an argument string/line. Out-of-range values use the corresponding default. Saved argument lists use the shared byte/line limits and argument-character limit. These are per-import budgets, not yet a global queue capacity policy; repeated imports can still accumulate pending work. No pending downloads are silently evicted. The existing session queue history uses a bounded recent export. Network/slow-file responsiveness, all three UI execution paths, queue soak, overall queue limits and exact Windows acceptance remain open under #109/P002.
+
+Regression RESOURCE.BatchImportsBoundBytesLinesAndCharactersBeforeQueueMutation exercises the compiled helper and actual legacy queue import, normal BOM/line endings, exact boundaries, atomic rejection and argument flattening/refusal. Actual Windows execution pending.

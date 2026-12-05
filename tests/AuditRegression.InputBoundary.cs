@@ -101,6 +101,59 @@ internal static partial class AuditRegression {
                 Equal(int.MaxValue, picker.GetType().GetProperty("Hours", All).GetValue(picker, null));
             }
         });
+        Test("RESOURCE.BatchImportsBoundBytesLinesAndCharactersBeforeQueueMutation", () => {
+            Type helper = T("youtube_dl_gui.BatchHelper");
+            string file = Path.Combine(Path.GetTempPath(), "batch-import-" + Guid.NewGuid().ToString("N") + ".txt");
+            try {
+                File.WriteAllText(file, "a\r\nb\nc\rd\r\n", new System.Text.UTF8Encoding(false));
+                string[] normal = (string[])Call(helper, null, "ReadBoundedImportLines", file, 64, 4, 1);
+                Equal("a|b|c|d", string.Join("|", normal));
+                File.WriteAllText(file, "one\r\ntwo", System.Text.Encoding.Unicode);
+                string[] unicode = (string[])Call(helper, null, "ReadBoundedImportLines", file, 64, 2, 3);
+                Equal("one|two", string.Join("|", unicode));
+
+                File.WriteAllText(file, "abcd", new System.Text.UTF8Encoding(false));
+                Equal("abcd", ((string[])Call(helper, null, "ReadBoundedImportLines", file, 4, 1, 4))[0]);
+                Throws<InvalidDataException>(() => Call(helper, null, "ReadBoundedImportLines", file, 3, 1, 4));
+                Throws<InvalidDataException>(() => Call(helper, null, "ReadBoundedImportLines", file, 4, 1, 3));
+                File.WriteAllText(file, "a\nb\nc");
+                Throws<InvalidDataException>(() => Call(helper, null, "ReadBoundedImportLines", file, 64, 2, 3));
+                File.WriteAllText(file, "a\n\n");
+                Equal(2, ((string[])Call(helper, null, "ReadBoundedImportLines", file, 64, 2, 1)).Length);
+
+                // The actual legacy queue import must reject the entire file,
+                // including a valid first line, before touching parallel lists.
+                using (Form form = (Form)New("youtube_dl_gui.frmBatchDownloader")) {
+                    ((ComboBox)Field(form, "cbBatchDownloadType")).SelectedIndex = 0;
+                    Call(form.GetType(), form, "AddItemToList", "https://example.invalid/prior");
+                    ListView queue = (ListView)Field(form, "lvBatchDownloadQueue");
+                    File.WriteAllText(file, "https://example.invalid/new\n" + new string('x', 32769));
+                    object[] rejected = { file, null };
+                    Equal(false, Call(form.GetType(), form, "TryImportLinksFromFile", rejected));
+                    Require(((string)rejected[1]).Contains("character limit"), "Missing bounded-import notice");
+                    Equal(1, queue.Items.Count);
+                    foreach (string name in new[] { "DownloadUrls", "DownloadTypes", "DownloadArgs", "DownloadQuality",
+                                                     "DownloadFormat", "DownloadSoundVBR" })
+                        Equal(1, ((System.Collections.IList)Field(form, name)).Count);
+                    File.WriteAllText(file, "https://example.invalid/valid");
+                    object[] accepted = { file, null };
+                    Equal(true, Call(form.GetType(), form, "TryImportLinksFromFile", accepted));
+                    Equal(2, queue.Items.Count);
+                }
+
+                // Explicit argument-file import must preserve flattening and
+                // leave the result empty after an oversized rejection.
+                File.WriteAllText(file, " --simulate\r\n--verbose ");
+                object[] arguments = { file, null, null };
+                Equal(true, Call(helper, null, "TryReadImportArguments", arguments));
+                Equal("--simulate  --verbose", arguments[1]);
+                File.WriteAllText(file, new string('a', 131073), new System.Text.UTF8Encoding(false));
+                arguments = new object[] { file, null, null };
+                Equal(false, Call(helper, null, "TryReadImportArguments", arguments));
+                Equal(string.Empty, arguments[1]);
+            }
+            finally { try { File.Delete(file); } catch { } }
+        });
         Test("CR_O010.BatchRejectsQuoteOnlySources", () => {
             using (Form form = (Form)New("youtube_dl_gui.frmBatchDownloader")) {
                 ((ComboBox)Field(form, "cbBatchDownloadType")).SelectedIndex = 0;

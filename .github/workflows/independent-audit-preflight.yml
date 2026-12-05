@@ -1,0 +1,133 @@
+name: Independent audit preflight (read-only)
+
+# Dispatch from master only. No candidate code runs in the policy gate.
+# The Windows worker's artifacts are explicitly NOT independent attestation.
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 'Exact current remediation branch commit (40 lowercase hex characters)'
+        required: true
+        type: string
+      run_windows:
+        description: 'Also run the read-only Windows build and three-pass regression worker'
+        type: boolean
+        required: true
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-audit-preflight
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    name: Check pinned policy without executing candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      candidate_sha: ${{ steps.policy.outputs.candidate_sha }}
+    env:
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      TRUSTED_POLICY_SHA: '8f5e516614521e55308bb841d46a6fe1a33bf1be'
+      TRUSTED_TOOL_BLOB: '8967a236bdd71ff6b27d2b022b9073c87a9f5a99'
+      CANDIDATE_BRANCH: remediation/whole-repo-20261016
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GIT_NO_REPLACE_OBJECTS: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Verify exact source and independently pinned Git policy
+        id: policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = 'refs/heads/master'
+          test "$GITHUB_WORKFLOW_REF" = 'Proponent-8247/youtube-dl-gui/.github/workflows/independent-audit-preflight.yml@refs/heads/master'
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          url='https://github.com/Proponent-8247/youtube-dl-gui.git'
+          base="$RUNNER_TEMP/independent-audit"
+          mkdir -p "$base/evidence"
+          mirror="$base/candidate.git"
+          git clone --bare --no-tags --single-branch --branch "$CANDIDATE_BRANCH" "$url" "$mirror"
+          observed=$(git --git-dir="$mirror" rev-parse --verify "refs/heads/$CANDIDATE_BRANCH")
+          test "$observed" = "$CANDIDATE_SHA"
+          trusted_tool="$base/Verify-AuditTrustRoot.py"
+          git --git-dir="$mirror" show "$TRUSTED_POLICY_SHA:tools/Verify-AuditTrustRoot.py" > "$trusted_tool"
+          test "$(git hash-object "$trusted_tool")" = "$TRUSTED_TOOL_BLOB"
+          printf '%s\n' "$GITHUB_SHA" > "$base/evidence/master-workflow-commit.txt"
+          printf '%s\n' "$GITHUB_WORKFLOW_REF" > "$base/evidence/workflow-ref.txt"
+          printf '%s\n' "$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > "$base/evidence/run.txt"
+          printf '%s\n' "$TRUSTED_TOOL_BLOB" > "$base/evidence/trusted-tool-blob.txt"
+          printf '%s\n' "$CANDIDATE_SHA" > "$base/evidence/candidate-commit.txt"
+          python3 -I "$trusted_tool" --repo "$mirror" --trusted-sha "$TRUSTED_POLICY_SHA" --candidate-sha "$CANDIDATE_SHA" > "$base/evidence/policy-receipt.json"
+          live=$(git ls-remote --exit-code "$url" "refs/heads/$CANDIDATE_BRANCH")
+          test "$(printf '%s\n' "$live" | cut -f1)" = "$CANDIDATE_SHA"
+          printf 'candidate_sha=%s\n' "$CANDIDATE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Retain separate policy evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: independent-policy-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/independent-audit/evidence/
+          if-no-files-found: warn
+          retention-days: 30
+
+  windows-worker:
+    name: Read-only candidate worker (not attestation)
+    needs: policy
+    if: ${{ inputs.run_windows && needs.policy.result == 'success' }}
+    runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      EXPECTED_CANDIDATE: ${{ needs.policy.outputs.candidate_sha }}
+      GIT_TERMINAL_PROMPT: '0'
+      GCM_INTERACTIVE: Never
+    steps:
+      - name: Check out exact policy-matching candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.policy.outputs.candidate_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm checkout identity and no exposed write token
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EXPECTED_CANDIDATE -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid candidate identity.' }
+          $actual = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $env:EXPECTED_CANDIDATE) { throw 'Wrong checkout.' }
+          if (![string]::IsNullOrWhiteSpace($env:GITHUB_TOKEN)) { throw 'Repository token exposed to candidate worker.' }
+          if ((Test-Path .audit-repairs.json) -or (Test-Path .audit-patch-request.json)) { throw 'Unapplied repair request.' }
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce
+        with:
+          msbuild-architecture: x86
+      - name: Exercise denied repository-write probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = & msbuild tests/AuditSecurityCredentialProbe.proj /t:Probe /nologo /v:minimal 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $output | Out-Host
+          if ($code -ne 0 -or $output -notmatch 'Hostile MSBuild dry-run push refused') { throw 'Credential-denial probe failed.' }
+          if ($output -notmatch '(?i)(403|401|permission denied|write access|authentication failed|could not read username|cannot prompt because user interactivity has been disabled|unable to get password from user|terminal prompts disabled|not granted|access denied|insufficient permissions)') { throw 'Unexpected probe result.' }
+      - name: Build and test the candidate without publishing
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tools/Build-ReleaseCandidate.ps1 -ExpectedVersion '3.3.0-2' -EvidenceDirectory "$PWD/independent-worker-evidence"
+          if (!$? -or $LASTEXITCODE -ne 0) { throw 'Candidate worker failed.' }
+      - name: Retain untrusted worker outputs for external review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: untrusted-candidate-worker-${{ needs.policy.outputs.candidate_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            independent-worker-evidence/
+            Release/
+          if-no-files-found: warn
+          retention-days: 30

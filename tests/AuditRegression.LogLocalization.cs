@@ -47,4 +47,40 @@ internal static partial class AuditRegression {
                 Set(language, null, keys[i], originals[i]);
         }
     }
+
+    private static void VisibleLogRetentionIsBoundedAndPreservesNewestDiagnostics() {
+        Type type = T("murrty.logging.frmLog");
+        const int cap = 16384;
+        Equal(1048576, Call(type, null, "ValidateVisibleLogLimit", 0));
+        Equal(1048576, Call(type, null, "ValidateVisibleLogLimit", int.MaxValue));
+        Equal(cap, Call(type, null, "ValidateVisibleLogLimit", cap));
+        Equal("ordinary", Call(type, null, "BuildVisibleLogWindow", "", "ordinary", cap));
+        string small = (string)Call(type, null, "BuildVisibleLogWindow", "first", "second", cap);
+        Equal("first" + Environment.NewLine + "second", small);
+
+        string huge = (string)Call(type, null, "BuildVisibleLogWindow", "old-marker",
+            new string('x', cap * 4) + "newest-marker", cap);
+        Require(huge.Length <= cap && huge.Contains("VISIBLE LOG TRUNCATED") &&
+            huge.EndsWith("newest-marker", StringComparison.Ordinal) && !huge.Contains("old-marker"),
+            "Oversized individual message was not bounded with an explicit notice");
+
+        // Exercise the actual WinForms consumer, not just the string helper.
+        using (Form form = (Form)New("murrty.logging.frmLog")) {
+            Field(form, "VisibleLogMaxCharacters", cap);
+            RichTextBox log = (RichTextBox)Field(form, "rtbLog");
+            Call(type, form, "AppendNoDate", "oldest-marker");
+            for (int i = 0; i < 96; i++) {
+                Call(type, form, "AppendNoDate", "record-" + i.ToString("D3") + ":" + new string('y', 700));
+                Require(log.TextLength <= cap, "Visible WinForms log exceeded its configured bound");
+            }
+            Require(log.Text.Contains("VISIBLE LOG TRUNCATED") &&
+                log.Text.Contains("record-095") && !log.Text.Contains("oldest-marker"),
+                "Visible log rotation lost notice/newest records or retained stale records");
+            Call(type, form, "AppendNoDate", new string('z', cap * 4) + "final-record");
+            Require(log.TextLength <= cap && log.Text.Contains("final-record") &&
+                log.Text.Contains("VISIBLE LOG TRUNCATED"),
+                "Oversized append bypassed the actual WinForms retention cap");
+        }
+    }
+
 }

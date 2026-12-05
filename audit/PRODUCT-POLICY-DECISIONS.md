@@ -5,7 +5,7 @@
 | ID | Approved decision | Implementation/acceptance status |
 | --- | --- | --- |
 | P001 | Application updates come only from the owner-authorized fork `Proponent-8247/youtube-dl-gui`. Do not silently fall back to upstream application executables or replace the fork with a different product. Provider tool updates retain their independently selected repositories. | Application metadata in `GithubLinks.cs` and standalone updater `Classes/Github.cs` / `frmUpdater.cs` already reference the fork at recovery SHA `b0a72d9`; verify all stable/beta/manual/IPC paths, no-release/empty feeds and absence of cross-source fallbacks before signoff. |
-| P002 | Configurable, bounded console/session history and queue retention, with explicit truncation/rejection notices and useful recent diagnostics/export. Preserve active work, never silently evict pending downloads or corrupt parallel queue state. | Partial: existing session quota 16 MiB with 8 MiB recent window; visible UI, exception detail retention, import/queue resource budgets and configurability remain. Related #110, #109, #69 and batch/concurrency findings stay open. |
+| P002 | Configurable, bounded console/session history and queue retention, with explicit truncation/rejection notices and useful recent diagnostics/export. Preserve active work, never silently evict pending downloads or corrupt parallel queue state. | Partial: existing session quota 16 MiB with 8 MiB recent window; visible main log now has a configurable 1 Mi-character default and explicit rotation, with Windows acceptance pending; exception detail retention, session configurability and import/queue resource budgets remain. Related #110, #109, #69 and batch/concurrency findings stay open. |
 | P003 | SHA-256 integrity is mandatory for every application update. Signed application releases require valid Authenticode/catalog verification, whole-chain revocation checking and independently approved publisher identity. Existing genuinely unsigned fork releases may remain compatible through explicit, documented hash-only legacy policy; do not claim publisher authenticity for them. Invalid, revoked, unexpected-publisher or indeterminate signed artifacts fail closed; no downgrade to unsigned on trust failure. Move to mandatory signing only after an owner-reviewed key/publisher enrollment and migration plan. External provider authenticity follows its own documented source/digest/signature policy. | #26/#27 open; signing identity and signed fixture evidence require independently provisioned credentials, not chat-provided secrets. Git/OpenPGP approval is independent CI evidence, not Authenticode signing. |
 | P004 | When Windows job attachment is unavailable, use conservative identity/ownership-verified fallback, best-effort cleanup, bounded waits and transparent warnings; never kill an unrelated process or active user work solely because a PID matches. | #19/#45/#85/#140 and historical process/ownership validation open. Test PID reuse, root-exited descendants, nested-job failures and cancellation with sentinel unrelated processes. |
 | P005 | Isolate native image decoding where practical; enforce input byte/pixel/dimension/time and network restrictions. Byte/pixel validation is defense in depth, not a sandbox or decoder exploit guarantee. | #108/#114 and V009 open; select supported isolated decoder/worker design and test hostile image and resource limits. |
@@ -22,3 +22,14 @@
 ## Acceptance gates
 
 Reconcile each policy to current source, specific tests, Windows integration and fault/soak evidence, and applicable PAR/DH issues. Record decisions here and evidence in the issue ledger/recovery journal. Do not edit the original pinned historical evidence.
+
+### P002 first implementation: visible main log
+
+Optional INI key (read at log-form initialization; reopen/restart to apply):
+
+```ini
+[Errors]
+VisibleLogMaxCharacters=1048576
+```
+
+Allowed range: 16,384 to 4,194,304 UTF-16 characters; invalid, absent or out-of-range values use 1,048,576. Overflow retains recent entries and the newest message, rotates to a smaller recent window, and displays a clear truncation notice. A single oversized message is clipped before appending to the WinForms control. Overflow scrolls to the newest retained entry. The separately bounded session export remains available; it is not unlimited. This change does not modify active download queues or cap exception tabs, which remain separate work. Regression RESOURCE.VisibleLogRetentionIsBoundedAndPreservesNewestDiagnostics exercises the actual log form as well as the helper; exact-source Windows execution remains required.

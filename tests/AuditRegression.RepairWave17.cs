@@ -370,6 +370,7 @@ internal static partial class AuditRegression {
         Test("SECURITY.ArgumentReferenceMatchesRuntimeParser", ArgumentReferenceMatchesRuntimeParser);
         Test("RESOURCE.ExceptionDialogRollDisposesCryptographicGenerator", ExceptionDialogRollDisposesCryptographicGenerator);
         Test("LOCALIZATION.HiddenLogAppliesCurrentLanguageBeforeFirstDisplay", HiddenLogAppliesCurrentLanguageBeforeFirstDisplay);
+        Test("RESOURCE.VisibleLogRetentionIsBoundedAndPreservesNewestDiagnostics", VisibleLogRetentionIsBoundedAndPreservesNewestDiagnostics);
         Test("RESOURCE.HarnessDeadlineTerminatesStalledProcess", HarnessDeadlineTerminatesStalledProcess);
         Test("RESOURCE.RawProviderSessionHistoryHasBoundedRecentWindow", RawProviderSessionHistoryHasBoundedRecentWindow);
         Test("STARTUP.AbandonedInstanceMutexIsRecoveredWithoutRecursiveAcquisition", AbandonedInstanceMutexIsRecoveredWithoutRecursiveAcquisition);

@@ -7,8 +7,19 @@ internal partial class frmLog : Form, ILocalizedForm {
         get; private set;
     } = false;
 
+    internal const int DefaultVisibleLogMaxCharacters = 1024 * 1024;
+    internal const int MinimumVisibleLogMaxCharacters = 16 * 1024;
+    internal const int MaximumVisibleLogMaxCharacters = 4 * 1024 * 1024;
+    private const string VisibleLogTruncationNotice =
+        "[VISIBLE LOG TRUNCATED: older entries omitted; bounded session export remains available.]\r\n";
+    private int VisibleLogMaxCharacters;
+
     public frmLog() {
         InitializeComponent();
+        // Read the optional INI setting without triggering Errors/Log static
+        // initialization recursively. Invalid or unbounded values use the default.
+        VisibleLogMaxCharacters = ValidateVisibleLogLimit(
+            IniProvider.Read(0, DefaultVisibleLogMaxCharacters, "Errors", "VisibleLogMaxCharacters"));
 
         if (!Program.DebugMode)
             btnTestLine.Enabled = btnTestLine.Visible = false;
@@ -71,7 +82,7 @@ internal partial class frmLog : Form, ILocalizedForm {
     }
     private void btnClear_Click(object sender, EventArgs e) {
         rtbLog.Clear();
-        Append("Log has been cleared; full session history remains available for export.");
+        Append("Log has been cleared; bounded session history remains available for export.");
     }
     private void mExportSessionHistory_Click(object? sender, EventArgs e) {
         using SaveFileDialog Dialog = new() {
@@ -143,12 +154,7 @@ internal partial class frmLog : Form, ILocalizedForm {
     /// <param name="message">The message to append.</param>
     //[System.Diagnostics.DebuggerStepThrough]
     public void Append(string message) {
-        if (rtbLog.InvokeRequired) {
-            rtbLog.Invoke(() => rtbLog.AppendText($"[{DateTime.Now:yyyy/MM/dd HH:mm:ss.fff}] {message}", true));
-        }
-        else {
-            rtbLog.AppendText($"[{DateTime.Now:yyyy/MM/dd HH:mm:ss.fff}] {message}", true);
-        }
+        AppendVisibleLog($"[{DateTime.Now:yyyy/MM/dd HH:mm:ss.fff}] {message}");
     }
 
     /// <summary>
@@ -156,11 +162,61 @@ internal partial class frmLog : Form, ILocalizedForm {
     /// </summary>
     /// <param name="message">The message to append.</param>
     [System.Diagnostics.DebuggerStepThrough]
-    public void AppendNoDate(string message) {
-        if (rtbLog.InvokeRequired)
-            rtbLog.Invoke(() => rtbLog.AppendText(message, true));
-        else
+    public void AppendNoDate(string message) => AppendVisibleLog(message);
+
+    internal static int ValidateVisibleLogLimit(int value) =>
+        value >= MinimumVisibleLogMaxCharacters && value <= MaximumVisibleLogMaxCharacters
+            ? value : DefaultVisibleLogMaxCharacters;
+
+    private static string TailWithinCharacters(string value, int limit) {
+        if (limit <= 0) return string.Empty;
+        if (value.Length <= limit) return value;
+        int start = value.Length - limit;
+        // Avoid leaving half of a UTF-16 surrogate pair after a truncation.
+        if (char.IsLowSurrogate(value[start]) && char.IsHighSurrogate(value[start - 1]))
+            start++;
+        return value.Substring(start);
+    }
+
+    internal static string BuildVisibleLogWindow(string existing, string incoming, int maxCharacters) {
+        maxCharacters = ValidateVisibleLogLimit(maxCharacters);
+        string separator = Environment.NewLine;
+        if ((long)existing.Length + incoming.Length + (existing.Length == 0 ? 0 : separator.Length) <= maxCharacters)
+            return existing.Length == 0 ? incoming : existing + separator + incoming;
+
+        int budget = maxCharacters - VisibleLogTruncationNotice.Length;
+        // A single very large message must never cause a transient oversized
+        // RichTextBox append. Keep the most recent part of that message.
+        if (incoming.Length >= budget)
+            return VisibleLogTruncationNotice + TailWithinCharacters(incoming, budget);
+
+        // Rotate to a recent half-window, leaving headroom for subsequent lines.
+        int keep = Math.Min(maxCharacters / 2, budget - incoming.Length - separator.Length);
+        string recent = TailWithinCharacters(existing, keep);
+        return VisibleLogTruncationNotice + recent +
+            (recent.Length == 0 ? string.Empty : separator) + incoming;
+    }
+
+    private void AppendVisibleLog(string message) {
+        if (string.IsNullOrEmpty(message)) return;
+        if (rtbLog.InvokeRequired) {
+            rtbLog.Invoke(() => AppendVisibleLog(message));
+            return;
+        }
+        // Measure the actual control text; keep the fast append path until the
+        // configured finite budget would be exceeded. Overflow is rotated
+        // before assigning new text, not after allocating an unbounded control.
+        int length = rtbLog.TextLength;
+        int separatorLength = length == 0 ? 0 : Environment.NewLine.Length;
+        if ((long)length + message.Length + separatorLength <= VisibleLogMaxCharacters) {
             rtbLog.AppendText(message, true);
+        }
+        else {
+            rtbLog.Text = BuildVisibleLogWindow(rtbLog.Text, message, VisibleLogMaxCharacters);
+            rtbLog.SelectionStart = rtbLog.TextLength;
+            rtbLog.SelectionLength = 0;
+            rtbLog.ScrollToCaret();
+        }
     }
 
     /// <summary>
@@ -201,6 +257,6 @@ internal partial class frmLog : Form, ILocalizedForm {
     }
 
     private void btnTestLine_Click(object sender, EventArgs e) {
-        rtbLog.AppendLine("Hello!");
+        AppendNoDate("Hello!");
     }
 }

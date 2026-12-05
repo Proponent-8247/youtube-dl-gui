@@ -29,3 +29,42 @@ Run the tests from reviewed tool source. A zero exit code means the policy inven
 ## Scope limits
 
 The preflight checks tracked Git policy entries, not arbitrary build behavior, compiler provenance, working-tree reparse/alias behavior, all possible build inputs, or artifact authentication. Application/project changes can execute code even when this policy matches. Git object identity and a SHA-256 inventory are not signatures or proof of reviewer identity. No publisher or GitHub ruleset is installed by these files.
+
+## Signed approval for a separate trusted promotion boundary (#93)
+
+The supporting `tools/Verify-AuditPromotion.py` command verifies a detached binary OpenPGP signature using GnuPG `gpgv`, an independently provisioned public keyring and the full pinned reviewer fingerprint. It does not sign, publish, update refs, or execute candidate code. Use a trusted Linux or Windows review environment with Python 3, Git and GnuPG. The signer must be the independent verifier/reviewer, never a candidate worker. **No production signer, signing key, or automated publisher is provisioned by this implementation.**
+
+An independently reviewed approval is UTF-8 JSON containing exactly these fields:
+
+```json
+{
+  "schema": 1,
+  "decision": "approved",
+  "repository": "Proponent-8247/youtube-dl-gui",
+  "target_ref": "refs/heads/remediation/whole-repo-20261016",
+  "expected_head": "<full observed live branch SHA>",
+  "candidate_sha": "<full verified candidate SHA>",
+  "trusted_policy_sha": "<independently approved policy SHA>",
+  "trusted_policy_sha256": "<verified policy inventory SHA-256>",
+  "verifier_sha": "<independently pinned verifier revision SHA>",
+  "evidence_sha256": "<SHA-256 of the independently collected complete evidence archive>"
+}
+```
+
+The reviewer signs those exact bytes (binary-document detached signature using SHA-2); the reviewer's private signing key is never available to the candidate build, candidate workflow, or publication verifier. Retain the approved public keyring with current revocation/expiry information, fingerprint, verifier revision, receipt and evidence outside candidate control. The evidence must be independently produced, reviewed for the actual full acceptance requirements, and bound to the candidate commit before the reviewer signs; signing a candidate's self-reported pass is insufficient.
+
+From the independently trusted tool copy, invoke:
+
+```text
+python -I Verify-AuditPromotion.py --repo /trusted/mirror.git --receipt /trusted/approval.json --signature /trusted/approval.sig --keyring /trusted/reviewers.gpg --signer <full-pinned-reviewer-fingerprint> --evidence /trusted/verified-evidence.zip --trusted-sha <approved-policy-SHA> --verifier-sha <approved-verifier-SHA> --candidate-sha <verified-candidate-SHA> --live-head <independently-observed-live-head> --target-ref refs/heads/remediation/whole-repo-20261016 -troubleshoot
+```
+
+The command rejects unknown, bad, revoked/expired or incorrectly pinned signatures as reported by the local provisioned keyring; ambiguous receipt JSON, mismatched repository/ref/head/candidate/verifier/policy, changed evidence, policy drift, unrelated history, and no-op/non-fast-forward promotion are rejected. A passing result says `approval-verified` and `publication_performed: false`. The publisher must independently recheck the actual live ref and use a trusted expected-head non-force fast-forward operation. The caller-supplied observed head is not a remote query or atomic lease; an old observation is insufficient. The approved keyring must be kept up to date by the independent operator; this offline check does not discover new revocations.
+
+The local tests generate ephemeral, nonproduction keys and actual Git histories:
+
+```text
+python -m unittest discover -s tests -p test_verify_audit_promotion.py -v
+```
+
+Keep #93 OPEN until the independent verifier, trusted signer, authenticated evidence, actual protected/external publisher and exact-head acceptance have been deployed and adversarially exercised. Do not publish a release or merge unaccepted work on the strength of the receipt verifier alone.

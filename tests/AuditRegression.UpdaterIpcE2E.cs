@@ -9,17 +9,56 @@ using System.Security.Cryptography;
 using System.Text;
 
 internal static partial class AuditRegression {
+    // Evidence is appended by a live debug executable. A default ReadAllLines
+    // handle denies concurrent writes and can cause its debug-only writer to
+    // discard a marker on IOException. Never block that writer while polling.
+    private static FileStream V011OpenEvidence(string path) {
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    }
+
     private static Dictionary<string, string> V011ReadResult(string path) {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try {
             if (!File.Exists(path)) return values;
-            foreach (string line in File.ReadAllLines(path)) {
-                int equals = line.IndexOf('=');
-                if (equals > 0) values[line.Substring(0, equals)] = line.Substring(equals + 1);
+            using (var stream = V011OpenEvidence(path))
+            using (var reader = new StreamReader(stream, Encoding.UTF8, true)) {
+                string snapshot = reader.ReadToEnd();
+                int end = snapshot.LastIndexOf('\n');
+                if (end < 0) return values;
+                // Ignore a trailing record until the writer finishes its line.
+                foreach (string record in snapshot.Substring(0, end + 1).Split('\n')) {
+                    string line = record.TrimEnd('\r');
+                    int equals = line.IndexOf('=');
+                    if (equals > 0) values[line.Substring(0, equals)] = line.Substring(equals + 1);
+                }
             }
         }
         catch (IOException) { }
         return values;
+    }
+
+    private static string V011RequireValue(Dictionary<string, string> values, string key, string owner) {
+        string value;
+        Require(values.TryGetValue(key, out value), "Missing " + owner + " evidence '" + key + "': " + V011Describe(values));
+        return value;
+    }
+
+    private static void V011EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords() {
+        string path = Path.Combine(Path.GetTempPath(), "v011-evidence-" + Guid.NewGuid().ToString("N") + ".txt");
+        try {
+            File.WriteAllText(path, "first=1" + Environment.NewLine, Encoding.UTF8);
+            using (FileStream polling = V011OpenEvidence(path)) {
+                File.AppendAllText(path, "second=2" + Environment.NewLine, Encoding.UTF8);
+                File.AppendAllText(path, "terminal=par", Encoding.UTF8);
+                var partial = V011ReadResult(path);
+                Equal("1", V011RequireValue(partial, "first", "fixture"));
+                Equal("2", V011RequireValue(partial, "second", "fixture"));
+                Require(!partial.ContainsKey("terminal"), "Polling accepted a partial terminal record");
+                File.AppendAllText(path, "tial" + Environment.NewLine, Encoding.UTF8);
+                Equal("partial", V011RequireValue(V011ReadResult(path), "terminal", "fixture"));
+            }
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 
     private static string V011Describe(Dictionary<string, string> values) {
@@ -246,22 +285,26 @@ internal static partial class AuditRegression {
             Require(state.Main.WaitForExit(10000), "Actual application did not exit after updater acknowledgement");
             Require(state.Updater.WaitForExit(10000), "Actual updater did not exit after replacement");
             Equal(0, state.Main.ExitCode);
+            // Terminal markers can be observed before all buffered evidence is
+            // readable. Both owners have exited: assert their final snapshots.
+            main = V011ReadResult(state.MainResult);
+            updater = V011ReadResult(state.UpdaterResult);
             // The updater Process is attached with GetProcessById because production launches it.
             // Its clean exit is proven by WaitForExit plus the updater-owned replacement evidence;
             // Process.ExitCode is not portable for a Process object that this harness did not start.
-            Equal("1", main["malformed-sent"]);
-            Equal("1", updater["accepted"]);
-            Equal("1", updater["ack-sent"]);
-            Equal("1", updater["ack-transport"]);
-            Equal("1", updater["ack-accepted"]);
-            Require(updater["target"].EndsWith("youtube-dl-gui-\u03bb.exe", StringComparison.Ordinal), "Unicode application filename was not preserved through live IPC");
-            Equal("9.8.7-6", updater["version"]);
-            Equal(state.PayloadHash, updater["hash"]);
-            Equal(state.Main.Id.ToString(), updater["app-pid"]);
-            Equal(state.Updater.Id.ToString(), updater["updater-pid"]);
-            Equal(main["app-ptr-size"], updater["ptr-size"]);
-            Equal(main["app-update-size"], updater["update-size"]);
-            Equal(main["app-copydata-size"], updater["copydata-size"]);
+            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(updater, "accepted", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-sent", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-transport", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-accepted", "updater"));
+            Require(V011RequireValue(updater, "target", "updater").EndsWith("youtube-dl-gui-\u03bb.exe", StringComparison.Ordinal), "Unicode application filename was not preserved through live IPC");
+            Equal("9.8.7-6", V011RequireValue(updater, "version", "updater"));
+            Equal(state.PayloadHash, V011RequireValue(updater, "hash", "updater"));
+            Equal(state.Main.Id.ToString(), V011RequireValue(updater, "app-pid", "updater"));
+            Equal(state.Updater.Id.ToString(), V011RequireValue(updater, "updater-pid", "updater"));
+            Equal(V011RequireValue(main, "app-ptr-size", "main"), V011RequireValue(updater, "ptr-size", "updater"));
+            Equal(V011RequireValue(main, "app-update-size", "main"), V011RequireValue(updater, "update-size", "updater"));
+            Equal(V011RequireValue(main, "app-copydata-size", "main"), V011RequireValue(updater, "copydata-size", "updater"));
             Equal(state.PayloadHash, FileSha256(state.AppPath));
         }
     }
@@ -272,8 +315,10 @@ internal static partial class AuditRegression {
             Dictionary<string, string> updater = V011WaitForOutcome(state, "cancelled", 10000, "rollback", "replacement");
             Require(state.Updater.WaitForExit(10000), "Actual updater did not exit after cancellation");
             Require(!state.Main.HasExited, "Cancellation unexpectedly terminated the application under test");
-            Equal("1", main["malformed-sent"]);
-            Equal("1", updater["accepted"]);
+            main = V011ReadResult(state.MainResult);
+            updater = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(updater, "accepted", "updater"));
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(state.AppPath + ".old"), "Cancellation left an application backup sidecar");
             Require(Directory.GetFiles(state.Root, "update.*.part").Length == 0, "Cancellation left an update partial file");
@@ -290,7 +335,8 @@ internal static partial class AuditRegression {
             Dictionary<string, string> updater = V011WaitForOutcome(state, "rollback", 15000, "cancelled", "replacement");
             Require(state.Main.WaitForExit(10000), "Actual application did not exit for rollback scenario");
             Require(state.Updater.WaitForExit(10000), "Actual updater did not exit after rollback");
-            Equal("1", updater["rollback-injected"]);
+            updater = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(updater, "rollback-injected", "updater"));
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(state.AppPath + ".old"), "Rollback left the old application sidecar behind");
             Require(Directory.GetFiles(state.Root, "update.*.part").Length == 0, "Rollback left an update partial file");
@@ -349,13 +395,15 @@ internal static partial class AuditRegression {
             Dictionary<string, string> updater = V011WaitForOutcome(state, "replacement", 20000,
                 "rollback", "cancelled");
             Dictionary<string, string> main = V011WaitFor(state.MainResult, "malformed-sent", 10000);
-            Equal("1", main["malformed-sent"]);
-            Equal("1", updater["accepted"]);
-            Equal("1", updater["ack-sent"]);
-            Equal("1", updater["ack-transport"]);
-            Equal("1", updater["ack-accepted"]);
             Require(state.Main.WaitForExit(10000), "Parent did not complete after retried accepted handshake");
             Require(state.Updater.WaitForExit(10000), "Updater did not exit after retried accepted handshake");
+            main = V011ReadResult(state.MainResult);
+            updater = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(updater, "accepted", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-sent", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-transport", "updater"));
+            Equal("1", V011RequireValue(updater, "ack-accepted", "updater"));
             Equal(state.PayloadHash, FileSha256(state.AppPath));
         }
     }
@@ -396,6 +444,7 @@ internal static partial class AuditRegression {
     }
 
     private static void RunV011Tests() {
+        Test("V011.EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords", V011EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords);
         Test("V011.ActualUpdaterExecutablesExchangeBoundPacket", ActualUpdaterExecutablesExchangeBoundPacket);
         Test("V011.ActualUpdaterCancellationLeavesApplicationUntouched", ActualUpdaterCancellationLeavesApplicationUntouched);
         Test("V011.ActualUpdaterRollbackRestoresApplication", ActualUpdaterRollbackRestoresApplication);

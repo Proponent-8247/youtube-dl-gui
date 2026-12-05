@@ -588,7 +588,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
                         Args.Add("-map -0:v");
                     }
                     else {
-                        DisabledVideoStreams.For((Stream) => Args.Add($"-map -0:v:{Stream}"));
+                        DisabledVideoStreams.For((Stream) => Args.Add($"-map -0:{Stream}"));
                     }
                 }
             }
@@ -605,7 +605,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
                         Args.Add("-map -0:a");
                     }
                     else {
-                        DisabledAudioStreams.For((Stream) => Args.Add($"-map -0:a:{Stream}"));
+                        DisabledAudioStreams.For((Stream) => Args.Add($"-map -0:{Stream}"));
                     }
                 }
             }
@@ -622,7 +622,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
                         Args.Add("-map -0:s");
                     }
                     else {
-                        DisabledSubtitles.For((Stream) => Args.Add($"-map -0:s:{Stream}"));
+                        DisabledSubtitles.For((Stream) => Args.Add($"-map -0:{Stream}"));
                     }
                 }
             }
@@ -639,7 +639,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
                         Args.Add("-map -0:t");
                     }
                     else {
-                        DisabledAttachments.For((Stream) => Args.Add($"-map -0:t:{Stream}"));
+                        DisabledAttachments.For((Stream) => Args.Add($"-map -0:{Stream}"));
                     }
                 }
             }
@@ -656,7 +656,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
                         Args.Add("-map -0:d");
                     }
                     else {
-                        DisabledData.For((Stream) => Args.Add($"-map -0:d:{Stream}"));
+                        DisabledData.For((Stream) => Args.Add($"-map -0:{Stream}"));
                     }
                 }
             }

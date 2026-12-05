@@ -57,6 +57,41 @@ internal static partial class AuditRegression {
                 Equal(5, Convert.ToInt32(Get(details, "AudioSampleRate")));
             }
         });
+        Test("CONVERSION.NegativeMapUsesGlobalStreamIndex", () => {
+            object details = New("youtube_dl_gui.ExtendedConversionDetails", "input.mkv");
+            Type type = details.GetType();
+            Set(type, details, "OutputFilePath", "output.mkv");
+            Set(type, details, "CopyCodecs", true);
+            string[] itemLists = { "VideoItems", "AudioItems", "SubtitleItems", "AttachmentItems", "DataFileItems" };
+            string[] streamTypes = { "v", "a", "s", "t", "d" };
+            // Interleave the global stream indices across five stream classes.
+            // Each class has two members, one enabled and one disabled.
+            for (int i = 0; i < itemLists.Length; i++) {
+                IList items = (IList)Get(details, itemLists[i]);
+                object disabled = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                Set(disabled.GetType(), disabled, "index", i + 5);
+                object enabled = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                Set(enabled.GetType(), enabled, "index", i);
+                items.Add(new ListViewItem("enabled") { Checked = true, Tag = enabled });
+                items.Add(new ListViewItem("disabled") { Checked = false, Tag = disabled });
+            }
+            Require((bool)Call(type, details, "GenerateArgumentsTest"), "No conversion test arguments");
+            string args = (string)Get(details, "Arguments");
+            for (int i = 0; i < itemLists.Length; i++) {
+                Require(args.Contains("-map -0:" + (i + 5) + " "),
+                    "Wrong global disabled stream selector: " + args);
+                Require(!args.Contains("-map -0:" + streamTypes[i] + ":"),
+                    "Global index was emitted as a type-relative selector: " + args);
+                Require(!args.Contains("-map -0:" + i + " "),
+                    "Enabled stream was incorrectly removed: " + args);
+            }
+            // Disabling a whole class should retain the existing type-wide selector.
+            ((ListViewItem)((IList)Get(details, "AudioItems"))[0]).Checked = false;
+            Require((bool)Call(type, details, "GenerateArgumentsTest"), "No all-disabled class arguments");
+            args = (string)Get(details, "Arguments");
+            Require(args.Contains("-map -0:a "), "All-disabled audio class was not removed: " + args);
+            Require(!args.Contains("-map -0:6 "), "Unexpected partial audio selector: " + args);
+        });
         Test("N002.ConverterSlowPresetIsValid", () => {
             object details = New("youtube_dl_gui.ExtendedConversionDetails", "input.mkv");
             Set(details.GetType(), details, "OutputFilePath", "output.mkv");

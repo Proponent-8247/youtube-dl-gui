@@ -23,6 +23,9 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
     /// </summary>
     public bool ExtractSubstreams { get; private set; }
 
+    /// <summary>Explains a failed argument generation without publishing a partial command.</summary>
+    public string? ArgumentGenerationError { get; private set; }
+
     /// <summary>
     /// The custom arguments that the conversion will use instead of auto-generation.
     /// <para/>
@@ -348,6 +351,10 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
         InfoParsed = true;
     }
     public override bool GenerateArguments() {
+        // Never leave a command from an earlier successful generation on failure.
+        this.Arguments = null;
+        this.ArgumentGenerationError = null;
+        this.ExtractSubstreams = false;
         if (this.OutputFilePath.IsNullEmptyWhitespace()) {
             throw new ArgumentException("Please specify an output file path before generating arguments.");
         }
@@ -360,8 +367,6 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
 
         bool VideoStreams = false;
         bool AudioStreams = false;
-
-        // TODO: Implement subtitle extraction instead of mapping into output if output is MP4.
 
         #region Stream removal
         this.EnabledVideoStreams.Clear();
@@ -416,9 +421,20 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
         }
 
         this.ExtractSubstreams = ShouldExtractSubstreams()
-            && this.EnabledSubtitles.Count > 0
-            && this.EnabledAttachments.Count > 0
-            && this.EnabledDataFiles.Count > 0;
+            && (this.EnabledSubtitles.Count > 0
+                || this.EnabledAttachments.Count > 0
+                || this.EnabledDataFiles.Count > 0);
+
+        // No separate extraction transaction is implemented by the converter.
+        // Do not map incompatible substreams into the output, or silently drop
+        // the user's selected subtitle, attachment or data streams.
+        if (this.ExtractSubstreams) {
+            this.ArgumentGenerationError =
+                "The selected output format cannot use this converter's substream mapping, " +
+                "and separate subtitle, attachment and data extraction is not implemented. " +
+                "Choose a compatible MKV/WebM output or deselect the substreams.";
+            return false;
+        }
 
         if (this.EnabledVideoStreams.Count < this.VideoStreams.Count
         || this.EnabledAudioStreams.Count < this.AudioStreams.Count
@@ -690,18 +706,7 @@ internal sealed class ExtendedConversionDetails(string InputFile) : MediaDetails
             return null;
         }
 
-        List<string> Arguments = [];
-
-        string OutputDir = System.IO.Path.Combine(
-            System.IO.Path.GetDirectoryName(this.OutputFilePath) ?? string.Empty,
-            System.IO.Path.GetFileNameWithoutExtension(this.OutputFilePath));
-
-        this.EnabledSubtitles.For((Stream) => Arguments.Add($"-i \"{this.InputFilePath}\" -map 0:{Stream} \"{OutputDir}\\subs\\\""));
-
-        if (Arguments.Count < 1) {
-            throw new ArgumentException("No arguments available to run.");
-        }
-
-        return [.. Arguments];
+        throw new NotSupportedException(
+            "Separate subtitle, attachment and data extraction is not implemented.");
     }
 }

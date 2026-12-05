@@ -92,6 +92,58 @@ internal static partial class AuditRegression {
             Require(args.Contains("-map -0:a "), "All-disabled audio class was not removed: " + args);
             Require(!args.Contains("-map -0:6 "), "Unexpected partial audio selector: " + args);
         });
+        Test("CONVERSION.RejectsUnimplementedSubstreamExtractionBeforeLaunch", () => {
+            string[] itemNames = { "SubtitleItems", "AttachmentItems", "DataFileItems" };
+            string[] streamNames = { "Subtitles", "Attachments", "DataFiles" };
+            // All seven nonempty subsets: no selected stream class may be lost.
+            for (int mask = 0; mask < 8; mask++) {
+                object details = New("youtube_dl_gui.ExtendedConversionDetails", "input.mkv");
+                Type type = details.GetType();
+                Set(type, details, "OutputFilePath", "output.mp4");
+                Set(type, details, "InfoRetrieved", true);
+                object video = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                Set(video.GetType(), video, "index", 0);
+                ((IList)Get(details, "VideoStreams")).Add(video);
+                ((IList)Get(details, "VideoItems")).Add(new ListViewItem("video") { Checked = true, Tag = video });
+                for (int i = 0; i < itemNames.Length; i++) {
+                    object stream = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                    Set(stream.GetType(), stream, "index", i + 1);
+                    ((IList)Get(details, streamNames[i])).Add(stream);
+                    ((IList)Get(details, itemNames[i])).Add(new ListViewItem(itemNames[i]) {
+                        Checked = (mask & (1 << i)) != 0, Tag = stream
+                    });
+                }
+                Set(type, details, "Arguments", "stale-command");
+                bool generated = (bool)Call(type, details, "GenerateArguments");
+                Equal(mask == 0, generated);
+                Equal(mask != 0, Get(details, "ExtractSubstreams"));
+                if (mask != 0) {
+                    Equal(null, Get(details, "Arguments"));
+                    string reason = (string)Get(details, "ArgumentGenerationError");
+                    Require(!string.IsNullOrWhiteSpace(reason) && reason.Contains("extraction is not implemented"),
+                        "Unsupported extraction has no actionable validation message");
+                    Throws<NotSupportedException>(() => Call(type, details, "GenerateExtractionArguments"));
+                }
+                else {
+                    string args = (string)Get(details, "Arguments");
+                    Require(args.Contains("-map 0:0 "), "Ordinary MP4 video conversion was rejected");
+                    for (int i = 1; i <= 3; i++)
+                        Require(!args.Contains("-map 0:" + i + " "), "Deselected substream was mapped");
+                }
+                // Preserve existing container mapping behavior, including after
+                // an earlier failed attempt; this is not a codec compatibility test.
+                foreach (string extension in new[] { "mkv", "webm" }) {
+                    Set(type, details, "OutputFilePath", "output." + extension);
+                    Require((bool)Call(type, details, "GenerateArguments"),
+                        "Existing container mapping path was rejected");
+                    Equal(false, Get(details, "ExtractSubstreams"));
+                    Equal(null, Get(details, "ArgumentGenerationError"));
+                    string args = (string)Get(details, "Arguments");
+                    for (int i = 0; i < itemNames.Length; i++)
+                        Equal((mask & (1 << i)) != 0, args.Contains("-map 0:" + (i + 1) + " "));
+                }
+            }
+        });
         Test("N002.ConverterSlowPresetIsValid", () => {
             object details = New("youtube_dl_gui.ExtendedConversionDetails", "input.mkv");
             Set(details.GetType(), details, "OutputFilePath", "output.mkv");

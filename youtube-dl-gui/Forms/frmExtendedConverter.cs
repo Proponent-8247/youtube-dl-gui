@@ -293,7 +293,11 @@ public partial class frmExtendedConverter : LocalizedForm {
 
         SaveMediaOptions();
         SelectedConversion.OutputFilePath = txtOutput.Text;
-        SelectedConversion.GenerateArguments();
+        if (!SelectedConversion.GenerateArguments()) {
+            Log.MessageBox(SelectedConversion.ArgumentGenerationError
+                ?? "Could not generate conversion arguments.", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
 
         //string Args = GetArgs(txtInput.Text, txtOutput.Text);
         using System.Diagnostics.Process? ConverterProcess = System.Diagnostics.Process.Start(Verification.FFmpegPath, SelectedConversion.Arguments);

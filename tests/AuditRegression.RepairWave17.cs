@@ -376,6 +376,8 @@ internal static partial class AuditRegression {
         Test("STARTUP.AbandonedInstanceMutexIsRecoveredWithoutRecursiveAcquisition", AbandonedInstanceMutexIsRecoveredWithoutRecursiveAcquisition);
         Test("SECURITY.RedditUserscriptDistributionCannotSwitchToMutableUpstream", RedditUserscriptDistributionCannotSwitchToMutableUpstream);
         Test("RESOURCE.NativeArchiveRejectsOversizedLineBeforeAllocatingWholeEntry", NativeArchiveRejectsOversizedLineBeforeAllocatingWholeEntry);
+        Test("RESOURCE.NativeArchiveLineBoundIsIndependentOfLineEndingAndPreservesStreaming", NativeArchiveLineBoundIsIndependentOfLineEndingAndPreservesStreaming);
+        Test("RESOURCE.NativeArchiveOversizedPrimaryOrBackupBlocksPreparedExecution", NativeArchiveOversizedPrimaryOrBackupBlocksPreparedExecution);
         Test("SECURITY.ExternalCustomProtocolNeverSilentlyReplaysAmbientHeaders", ExternalCustomProtocolNeverSilentlyReplaysAmbientHeaders);
         Test("CONCURRENCY.ShutdownGateRechecksActionsWhenLastCompletionPrecedesArming", ShutdownGateRechecksActionsWhenLastCompletionPrecedesArming);
         Test("SHUTDOWN.DisposedMainFormCannotRecreateClipboardListenerDuringExit", DisposedMainFormCannotRecreateClipboardListenerDuringExit);

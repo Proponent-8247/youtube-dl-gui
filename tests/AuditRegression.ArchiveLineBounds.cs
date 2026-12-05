@@ -37,4 +37,74 @@ internal static partial class AuditRegression {
         }
         finally { try { File.Delete(path); } catch { } }
     }
+
+    private static void NativeArchiveLineBoundIsIndependentOfLineEndingAndPreservesStreaming() {
+        Type history = T("youtube_dl_gui.DownloadHistory");
+        string path = Path.Combine(Path.GetTempPath(), "archive-boundary-" + Guid.NewGuid().ToString("N") + ".txt");
+        const int limit = 8192;
+        string boundary = "youtube " + new string('x', limit - "youtube ".Length);
+        try {
+            foreach (string terminator in new[] { "", "\n", "\r\n", "\r" }) {
+                File.WriteAllText(path, boundary + terminator, new UTF8Encoding(false));
+                HashSet<string> entries = new HashSet<string>(StringComparer.Ordinal);
+                object[] accepted = { path, entries, null };
+                Equal(true, Call(history, null, "TryReadArchive", accepted));
+                Equal(1, entries.Count);
+                Require(entries.Contains(boundary), "Maximum-length native identity was lost");
+                File.WriteAllText(path, boundary + "x" + terminator, new UTF8Encoding(false));
+                object[] rejected = { path, new HashSet<string>(), null };
+                Equal(false, Call(history, null, "TryReadArchive", rejected));
+                Require(((string)rejected[2]).Contains("exceeds"), "Overlong line was not rejected");
+            }
+            // A large normal archive is supported: the bound is per identity,
+            // not an arbitrary total-file or entry-count cap.
+            using (StreamWriter writer = new StreamWriter(path, false, new UTF8Encoding(false)))
+                for (int i = 0; i < 100000; i++) writer.WriteLine("youtube entry" + i.ToString("D6"));
+            HashSet<string> many = new HashSet<string>(StringComparer.Ordinal);
+            object[] streamed = { path, many, null };
+            Equal(true, Call(history, null, "TryReadArchive", streamed));
+            Equal(100000, many.Count);
+            Require(many.Contains("youtube entry099999"), "Large archive did not reach its final record");
+            using (FileStream output = File.Create(path)) {
+                byte[] prefix = Encoding.ASCII.GetBytes("youtube valid\n");
+                output.Write(prefix, 0, prefix.Length);
+                output.WriteByte(0xC3);
+                output.WriteByte(0x28);
+                byte[] oversized = Encoding.ASCII.GetBytes(new string('x', limit + 1));
+                output.Write(oversized, 0, oversized.Length);
+            }
+            HashSet<string> unchanged = new HashSet<string> { "sentinel" };
+            object[] malformed = { path, unchanged, null };
+            Equal(false, Call(history, null, "TryReadArchive", malformed));
+            Equal(1, unchanged.Count);
+            Require(unchanged.Contains("sentinel"), "Invalid UTF-8 partially committed parsed identities");
+        }
+        finally { try { File.Delete(path); } catch { } }
+    }
+
+    private static void NativeArchiveOversizedPrimaryOrBackupBlocksPreparedExecution() {
+        foreach (bool corruptBackup in new[] { false, true }) {
+            using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+                DownloadHistoryEnable(fixture, string.Empty);
+                File.WriteAllText(fixture.Archive, "youtube safeEntry\n", new UTF8Encoding(false));
+                Call(fixture.History, null, "RefreshBackupAfterRun");
+                Require(File.Exists(fixture.Archive + ".bak"), "Backup fixture was not created");
+                string arguments, error;
+                object execution;
+                Equal(true, DownloadHistoryArguments(fixture.History, "%(title)s-%(id)s.%(ext)s",
+                    null, out arguments, out error, out execution));
+                string corrupt = fixture.Archive + (corruptBackup ? ".bak" : "");
+                string oversized = "youtube " + new string('z', 8193) + "\r\n";
+                File.WriteAllText(corrupt, oversized, new UTF8Encoding(false));
+                // This is the validation lease acquired before provider start.
+                // No caller can proceed using this prepared execution after
+                // either authoritative recovery source becomes invalid.
+                Throws<InvalidOperationException>(() => {
+                    using (IDisposable lease = (IDisposable)Call(execution.GetType(), execution, "AcquireValidatedLease")) { }
+                });
+                Equal(oversized, File.ReadAllText(corrupt, Encoding.UTF8));
+            }
+        }
+    }
+
 }

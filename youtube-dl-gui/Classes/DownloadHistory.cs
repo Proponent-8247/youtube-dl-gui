@@ -2867,12 +2867,22 @@ internal static class DownloadHistory {
                 break;
             }
             if (next == '\n') break;
+            // CRLF is a terminator, not an additional identity character.
+            // Preserve the old trailing-CR-at-EOF behavior; an embedded CR
+            // remains part of the line and is checked by entry validation.
+            if (next == '\r') {
+                int following = reader.Peek();
+                if (following == '\n') {
+                    reader.Read();
+                    break;
+                }
+                if (following == -1) break;
+            }
             if (bounded.Length >= MaximumNativeArchiveLineCharacters) {
                 throw new InvalidDataException("Native Download History archive entry exceeds the per-line size limit.");
             }
             bounded.Append((char)next);
         }
-        if (bounded.Length > 0 && bounded[bounded.Length - 1] == '\r') bounded.Length--;
         return bounded.ToString();
     }
 

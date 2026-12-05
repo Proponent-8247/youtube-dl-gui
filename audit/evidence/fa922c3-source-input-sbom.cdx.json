@@ -1,0 +1,105 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "action:actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+      "name": "actions/checkout",
+      "properties": [
+        {
+          "name": "audit:scope",
+          "value": "CI action; not distributed runtime dependency"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "11d5960a326750d5838078e36cf38b85af677262"
+    },
+    {
+      "bom-ref": "action:actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      "name": "actions/upload-artifact",
+      "properties": [
+        {
+          "name": "audit:scope",
+          "value": "CI action; not distributed runtime dependency"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "ea165f8d65b6e75b540449e92b4886f43607fa02"
+    },
+    {
+      "bom-ref": "action:microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce",
+      "name": "microsoft/setup-msbuild",
+      "properties": [
+        {
+          "name": "audit:scope",
+          "value": "CI action; not distributed runtime dependency"
+        }
+      ],
+      "scope": "excluded",
+      "type": "library",
+      "version": "6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce"
+    },
+    {
+      "bom-ref": "file:youtube-dl-gui/Resources/youtube-dl-gui-updater.exe",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "002fa0f0858848a7d47b47e370a2f9ca507b0358b00a91436a619feeb6347891"
+        }
+      ],
+      "name": "youtube-dl-gui/Resources/youtube-dl-gui-updater.exe",
+      "properties": [
+        {
+          "name": "audit:git_blob",
+          "value": "e8e045ecc48b587976523832362c996ab1e48b59"
+        }
+      ],
+      "type": "file"
+    },
+    {
+      "bom-ref": "framework:v4.7.2",
+      "name": ".NET target framework",
+      "properties": [
+        {
+          "name": "audit:scope",
+          "value": "declared target; installed runtime version unverified"
+        }
+      ],
+      "type": "framework",
+      "version": "v4.7.2"
+    }
+  ],
+  "compositions": [
+    {
+      "aggregate": "incomplete",
+      "assemblies": [
+        "source:fa922c38f0d2b261380a64b369f71c25679971bb"
+      ]
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "source:fa922c38f0d2b261380a64b369f71c25679971bb",
+      "name": "Proponent-8247/youtube-dl-gui",
+      "type": "application",
+      "version": "fa922c38f0d2b261380a64b369f71c25679971bb"
+    },
+    "properties": [
+      {
+        "name": "audit:scope",
+        "value": "partial static source-input inventory; exact 12 selected Git blobs verified against authoritative nontruncated 397-file GitHub tree; no full mirror or evaluated runtime dependencies"
+      },
+      {
+        "name": "audit:vulnerability_scan_performed",
+        "value": "false"
+      },
+      {
+        "name": "audit:dynamic_tools_unversioned",
+        "value": "yt-dlp, yt-dlp-nightly, youtube-dl, youtube-dl-nightly, FFmpeg, FFprobe, ImageMagick"
+      }
+    ]
+  },
+  "specVersion": "1.5",
+  "version": 1
+}

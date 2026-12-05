@@ -61,63 +61,54 @@ internal static partial class AuditRegression {
         }
     }
     private static void UpdaterDirectFetchCloseCancelsWithoutUiException() {
-        Assembly updater = LoadUpdaterAssembly();
-        Type program = updater.GetType("youtube_dl_gui_updater.Program", true);
-        Type updaterForm = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
-        Type updateDataType = updater.GetType("youtube_dl_gui_shared.UpdateData", true);
-        Type nullableData = typeof(Nullable<>).MakeGenericType(updateDataType);
-        ConstructorInfo constructor = updaterForm.GetConstructor(new Type[] { nullableData });
-        Require(constructor != null, "Could not start direct-mode updater with an empty update-data packet");
-
-        string oldMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC");
-        string oldScenario = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_SCENARIO");
-        string oldResult = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT");
-        string evidence = Path.Combine(Environment.CurrentDirectory,
-            "direct-updater-cancel-" + Guid.NewGuid().ToString("N") + ".txt");
-        object oldToken = program.GetProperty("CancelToken", All).GetValue(null, null);
-        object oldExit = program.GetProperty("ExitCode", All).GetValue(null, null);
-        Exception threadException = null;
-        ThreadExceptionEventHandler threadHandler = (sender, args) => { threadException = args.Exception; };
-        Application.ThreadException += threadHandler;
-        Form form = null;
-        using (CancellationTokenSource token = new CancellationTokenSource()) {
-            try {
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC", "1");
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC_SCENARIO", "direct-fetch-cancel");
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT", evidence);
-                Set(program, null, "CancelToken", token);
-                Set(program, null, "ExitCode", 0);
-
-                form = (Form)constructor.Invoke(new object[] { null });
-                form.Show();
-                PumpUntil(() => File.Exists(evidence) &&
-                    File.ReadAllText(evidence).Contains("direct-fetch-pending=1"),
-                    3000, "Direct-mode updater did not reach a genuinely pending GitHub release await");
-                Task workflow = (Task)Field(form, "UpdateWorkflow");
-                Require(workflow != null && !workflow.IsCompleted,
-                    "Direct-mode test did not hold the real updater async workflow");
-
-                form.Close();
-                Require(token.IsCancellationRequested,
-                    "Closing the real updater form did not cancel its active release lookup");
-                PumpUntil(() => workflow.IsCompleted && form.IsDisposed, 5000,
-                    "Live direct-mode form failed to finish cancellation before disposal");
-                Equal(1, program.GetProperty("ExitCode", All).GetValue(null, null));
-                Require(!form.IsHandleCreated,
-                    "Canceled updater retained or recreated its disposed window handle");
-                Require(threadException == null,
-                    "A canceled release lookup escaped as an unhandled WinForms exception: " + threadException);
-            }
-            finally {
-                if (form != null && !form.IsDisposed) form.Dispose();
-                Application.ThreadException -= threadHandler;
-                Set(program, null, "CancelToken", oldToken);
-                Set(program, null, "ExitCode", oldExit);
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC", oldMode);
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC_SCENARIO", oldScenario);
-                Environment.SetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT", oldResult);
-                try { File.Delete(evidence); } catch { }
-            }
+        // Execute the real Debug updater with its normal initialization and
+        // WinForms message pump. In-process forms corrupt shared harness state.
+        string root = Path.GetFullPath(Path.Combine(
+            Path.GetDirectoryName(App.Location), "..", "..", ".."));
+        string updaterExe = Path.Combine(root, "youtube-dl-gui-updater",
+            "bin", "Debug", "youtube-dl-gui-updater.exe");
+        Require(File.Exists(updaterExe), "Debug updater binary missing");
+        string fixture = Path.Combine(Path.GetTempPath(),
+            "updater-direct-cancel-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        string evidence = Path.Combine(fixture, "updater-result.txt");
+        Process child = null;
+        try {
+            var start = new ProcessStartInfo(updaterExe, "--audit-direct-fetch-cancel") {
+                UseShellExecute = false,
+                WorkingDirectory = fixture
+            };
+            start.EnvironmentVariables["YTDL_AUDIT_IPC"] = "1";
+            start.EnvironmentVariables["YTDL_AUDIT_IPC_SCENARIO"] = "direct-fetch-cancel";
+            start.EnvironmentVariables["YTDL_AUDIT_IPC_UPDATER_RESULT"] = evidence;
+            child = Process.Start(start);
+            Require(child != null, "Could not start real direct-mode updater");
+            PumpUntil(() => child.HasExited ||
+                (File.Exists(evidence) &&
+                 File.ReadAllText(evidence).Contains("direct-fetch-pending=1")),
+                25000, "Updater did not reach the pending release await");
+            string prior = File.Exists(evidence) ? File.ReadAllText(evidence) : "";
+            Require(prior.Contains("direct-fetch-pending=1") && !child.HasExited,
+                "Updater exited before pending release await; evidence=" + prior);
+            Require(child.CloseMainWindow(), "Could not close the updater's actual window");
+            PumpUntil(() => child.HasExited, 10000,
+                "Updater did not finish cooperative cancellation after close");
+            Require(child.WaitForExit(1000), "Updater process did not fully terminate");
+            string result = File.Exists(evidence) ? File.ReadAllText(evidence) : "";
+            Equal(1, child.ExitCode);
+            Require(result.Contains("cancelled=1"),
+                "Updater ended without cancellation evidence: " + result);
+            Require(!result.Contains("thread-exception="),
+                "Updater escaped cancellation into the UI handler: " + result);
+            Require(!result.Contains("replacement=1"),
+                "Canceled updater unexpectedly replaced application bytes");
+        }
+        finally {
+            StopHarnessProcess(child);
+            if (child != null) child.Dispose();
+            try { Directory.Delete(fixture, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

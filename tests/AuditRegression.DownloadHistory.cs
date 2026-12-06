@@ -2166,6 +2166,73 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void DownloadHistoryBoundsAllInfoJsonRecoveryPaths() {
+        const string id = "9qFjkwAElDs";
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            Type history = fixture.History;
+            int cap = (int)history.GetField("MaxInfoJsonBytes", All).GetRawConstantValue();
+            int tokenCap = (int)history.GetField("MaxInfoJsonStructuralTokens", All).GetRawConstantValue();
+            string normal = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Normal-" + id + ".mp4", "Youtube", id);
+            string exact = Path.ChangeExtension(normal, ".info.json");
+            // Exact-byte budget and a genuinely large single description.
+            string prefix = "{\"id\":\"" + id + "\",\"extractor_key\":\"Youtube\",\"description\":\"";
+            string suffix = "\"}";
+            File.WriteAllText(exact, prefix + new string('x', cap - prefix.Length - suffix.Length) + suffix, new UTF8Encoding(false));
+            Equal((long)cap, new FileInfo(exact).Length);
+            Require(Call(history, null, "ReadBoundedInfoJson", exact) != null, "Exact-limit metadata was rejected");
+            File.AppendAllText(exact, " ", new UTF8Encoding(false));
+            Equal(null, Call(history, null, "ReadBoundedInfoJson", exact));
+            File.WriteAllText(exact, "{\"id\":\"" + id + "\",\"extractor_key\":\"Youtube\"}", new UTF8Encoding(true));
+            Require(Call(history, null, "ReadBoundedInfoJson", exact) != null, "UTF-8 BOM metadata was rejected");
+
+            string deep = DownloadHistoryWriteMedia(fixture.Root, "Deep.mp4");
+            string deepInfo = Path.ChangeExtension(deep, ".info.json");
+            File.WriteAllText(deepInfo, "{\"id\":\"deep\",\"extractor_key\":\"Youtube\",\"data\":" +
+                new string('[', 300) + "0" + new string(']', 300) + "}", new UTF8Encoding(false));
+            Equal(null, Call(history, null, "ReadBoundedInfoJson", deepInfo));
+
+            string dense = DownloadHistoryWriteMedia(fixture.Root, "Dense.mp4");
+            string denseInfo = Path.ChangeExtension(dense, ".info.json");
+            File.WriteAllText(denseInfo, "{\"id\":\"dense\",\"extractor_key\":\"Youtube\",\"data\":[" +
+                string.Join(",", Enumerable.Repeat("0", tokenCap + 1)) + "]}", new UTF8Encoding(false));
+            Equal(null, Call(history, null, "ReadBoundedInfoJson", denseInfo));
+
+            string bad = DownloadHistoryWriteMedia(fixture.Root, "Bad.mp4");
+            string badInfo = Path.ChangeExtension(bad, ".info.json");
+            File.WriteAllBytes(badInfo, new byte[] { 0x7b, 0x22, 0xff, 0x22, 0x7d });
+            object[] invalid = { bad, null, null, null };
+            Equal(null, Call(history, null, "TryRecoverFromInfoJson", invalid));
+
+            List<string> oversized = new List<string>();
+            for (int i = 0; i < 3; i++) {
+                string media = DownloadHistoryWriteMedia(fixture.Root, "Large-" + i + ".mp4");
+                string info = Path.ChangeExtension(media, ".info.json");
+                using (FileStream stream = File.Create(info)) stream.SetLength((long)cap * 4 + i);
+                oversized.Add(info);
+                Equal(false, Call(history, null, "MetadataSelectsFormatId", info, "137"));
+            }
+            string[] metadata = new[] { exact, deepInfo, denseInfo, badInfo }.Concat(oversized).ToArray();
+            long[] sizes = metadata.Select(path => new FileInfo(path).Length).ToArray();
+            string[] hashes = metadata.Select(FileSha256).ToArray();
+            object report = Call(history, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal(false, DownloadHistoryCanReconcile(report));
+            Equal(1, Get(report, "IdentifiedMedia"));
+            Equal(6, Get(report, "UnresolvedMedia"));
+            Require(!File.Exists(fixture.Archive), "Unresolved metadata caused archive publication");
+            for (int i = 0; i < metadata.Length; i++) {
+                Equal(sizes[i], new FileInfo(metadata[i]).Length);
+                Equal(hashes[i], FileSha256(metadata[i]));
+            }
+            foreach (string path in metadata.Skip(1)) {
+                File.Delete(Path.ChangeExtension(path.Substring(0, path.Length - ".info.json".Length), ".mp4"));
+                File.Delete(path);
+            }
+            object recovered = Call(history, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(recovered));
+            Equal("youtube " + id, DownloadHistoryArchiveLines(fixture.Archive).Single());
+        }
+    }
+
     private static void DownloadHistoryIgnoresOnlyOwnedPostprocessWorkingMedia() {
         const string id = "9qFjkwAElDs", other = "9qFjkwAElDt";
         using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
@@ -4233,6 +4300,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.EscapesProtectedChapterPathArgument", DownloadHistoryEscapesProtectedChapterPathArgument);
         Test("DOWNLOAD_HISTORY.RecognizesSplitChapterIds", DownloadHistoryRecognizesSplitChapterIds);
         Test("DOWNLOAD_HISTORY.RebuildsDerivedMediaAfterTotalArchiveLoss", DownloadHistoryRebuildsDerivedMediaAfterTotalArchiveLoss);
+        Test("RESOURCE.DownloadHistoryBoundsAllInfoJsonRecoveryPaths", DownloadHistoryBoundsAllInfoJsonRecoveryPaths);
         Test("DOWNLOAD_HISTORY.IgnoresOnlyOwnedPostprocessWorkingMedia", DownloadHistoryIgnoresOnlyOwnedPostprocessWorkingMedia);
         Test("DOWNLOAD_HISTORY.RebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss", DownloadHistoryRebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss);
         Test("DOWNLOAD_HISTORY.ValidatesRetainedFormatComponents", DownloadHistoryValidatesRetainedFormatComponents);

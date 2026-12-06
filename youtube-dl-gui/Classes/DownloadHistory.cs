@@ -2430,12 +2430,7 @@ internal static class DownloadHistory {
         if (!File.Exists(infoPath)) return false;
 
         try {
-            string json = File.ReadAllText(infoPath);
-            JavaScriptSerializer serializer = new() {
-                MaxJsonLength = Math.Max(2 * 1024 * 1024, json.Length),
-                RecursionLimit = 256
-            };
-            if (serializer.DeserializeObject(json) is not Dictionary<string, object> root ||
+            if (ReadBoundedInfoJson(infoPath) is not Dictionary<string, object> root ||
                 !IsPlaylistContainerMetadata(root)) return false;
 
             string extension = Path.GetExtension(candidatePath).ToLowerInvariant();
@@ -2460,12 +2455,7 @@ internal static class DownloadHistory {
             if (!File.Exists(ownerInfoPath)) continue;
 
             try {
-                string json = File.ReadAllText(ownerInfoPath);
-                JavaScriptSerializer serializer = new() {
-                    MaxJsonLength = Math.Max(2 * 1024 * 1024, json.Length),
-                    RecursionLimit = 256
-                };
-                if (serializer.DeserializeObject(json) is not Dictionary<string, object> root) continue;
+                if (ReadBoundedInfoJson(ownerInfoPath) is not Dictionary<string, object> root) continue;
 
                 string? recoveredId = root.TryGetValue("id", out object? idValue) ? idValue as string : null;
                 string? extractor = null;
@@ -2506,12 +2496,7 @@ internal static class DownloadHistory {
 
     private static bool MetadataSelectsFormatId(string infoPath, string formatId) {
         try {
-            string json = File.ReadAllText(infoPath);
-            JavaScriptSerializer serializer = new() {
-                MaxJsonLength = Math.Max(2 * 1024 * 1024, json.Length),
-                RecursionLimit = 256
-            };
-            if (serializer.DeserializeObject(json) is not Dictionary<string, object> root) return false;
+            if (ReadBoundedInfoJson(infoPath) is not Dictionary<string, object> root) return false;
 
             if (root.TryGetValue("requested_formats", out object? requestedValue)) {
                 if (requestedValue is not object[] requestedFormats) return false;
@@ -2698,6 +2683,59 @@ internal static class DownloadHistory {
         }
     }
 
+    // yt-dlp emits UTF-8 info JSON. Bound input bytes, nesting and
+    // structural complexity before materializing any object graph.
+    // Do not increase MaxJsonLength to accommodate untrusted input.
+    internal const int MaxInfoJsonBytes = 8 * 1024 * 1024;
+    internal const int MaxInfoJsonStructuralTokens = 200000;
+    private const int MaxInfoJsonDepth = 256;
+
+    private static Dictionary<string, object>? ReadBoundedInfoJson(string path) {
+        if ((File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+            return null;
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        long size = stream.Length;
+        if (size <= 0 || size > MaxInfoJsonBytes) return null;
+        byte[] bytes = new byte[(int)size];
+        int offset = 0;
+        while (offset < bytes.Length) {
+            int read = stream.Read(bytes, offset, bytes.Length - offset);
+            if (read == 0) return null;
+            offset += read;
+        }
+        // Also refuse a changing length on a filesystem that does not
+        // implement Windows sharing semantics exactly.
+        if (stream.ReadByte() != -1) return null;
+        int bom = bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
+        string json = new UTF8Encoding(false, true).GetString(bytes, bom, bytes.Length - bom);
+        bool inString = false, escaped = false;
+        int depth = 0, tokens = 0;
+        foreach (char ch in json) {
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (ch == '\\') escaped = true;
+                else if (ch == '"') inString = false;
+                continue;
+            }
+            if (ch == '"') { inString = true; continue; }
+            if (ch is '{' or '[') {
+                if (++depth > MaxInfoJsonDepth || ++tokens > MaxInfoJsonStructuralTokens) return null;
+            }
+            else if (ch is '}' or ']') {
+                if (--depth < 0) return null;
+            }
+            else if (ch is ',' or ':') {
+                if (++tokens > MaxInfoJsonStructuralTokens) return null;
+            }
+        }
+        if (depth != 0 || inString || escaped) return null;
+        JavaScriptSerializer serializer = new() {
+            MaxJsonLength = MaxInfoJsonBytes,
+            RecursionLimit = MaxInfoJsonDepth
+        };
+        return serializer.DeserializeObject(json) as Dictionary<string, object>;
+    }
+
     private static string? TryRecoverFromInfoJson(string mediaPath, out string? sourceId, out string? infoPath, out HashSet<string>? thumbnailExtensions) {
         sourceId = null;
         infoPath = null;
@@ -2707,12 +2745,7 @@ internal static class DownloadHistory {
         string candidate = stem + ".info.json";
         if (!File.Exists(candidate)) return null;
         try {
-            string json = File.ReadAllText(candidate);
-            JavaScriptSerializer serializer = new() {
-                MaxJsonLength = Math.Max(2 * 1024 * 1024, json.Length),
-                RecursionLimit = 256
-            };
-            if (serializer.DeserializeObject(json) is not Dictionary<string, object> root) return null;
+            if (ReadBoundedInfoJson(candidate) is not Dictionary<string, object> root) return null;
             thumbnailExtensions = GetMetadataThumbnailExtensions(root);
             if (IsPlaylistContainerMetadata(root)) return null;
             string? recoveredId = root.TryGetValue("id", out object? idValue) ? idValue as string : null;

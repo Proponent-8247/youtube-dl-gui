@@ -350,6 +350,22 @@ internal partial class frmUpdater : Form {
             await VerifyHash(FileUrl, UpdateDestination);
             Cancellation.ThrowIfCancellationRequested();
 
+            // Hash consistency is necessary but not publisher authenticity.
+            // Inspect the staged bytes before the live/backup names are changed.
+            pbDownloadProgress.Text = "verifying application authenticity...";
+            var trust = await Task.Run(() => {
+                bool allowed = youtube_dl_gui.ExecutableTrust.VerifyApplicationRelease(
+                    UpdateDestination, UpdateData.FileName, UpdateData.UpdateHash, out string detail);
+                return (Allowed: allowed, Detail: detail);
+            }, Cancellation);
+            Cancellation.ThrowIfCancellationRequested();
+            if (!trust.Allowed) throw new CryptographicException(trust.Detail);
+            pbDownloadProgress.Text = trust.Detail;
+            Debug.WriteLine(trust.Detail);
+#if DEBUG
+            if (AuditIpcMode) AuditWrite("application-trust=" + trust.Detail);
+#endif
+
             // Move the old file to the backup path.
             if (File.Exists(UpdateData.FileName)) {
                 Cancellation.ThrowIfCancellationRequested();
@@ -414,7 +430,7 @@ internal partial class frmUpdater : Form {
             }
 #endif
         }
-        catch {
+        catch (Exception failure) {
             tmrForm.Stop();
             this.Text = this.Text.Trim('.');
             pbDownloadProgress.Style = ProgressBarStyle.Blocks;
@@ -438,6 +454,13 @@ internal partial class frmUpdater : Form {
             }
             catch (Exception rollbackEx) {
                 Log.ReportException(rollbackEx, "The update failed and the previous application version could not be restored.", this);
+            }
+            if (failure is CryptographicException) {
+                pbDownloadProgress.Text = "Update verification failed: " + failure.Message;
+                Debug.WriteLine(pbDownloadProgress.Text);
+#if DEBUG
+                if (AuditIpcMode) AuditWrite("trust-rejected=1");
+#endif
             }
 #if DEBUG
             if (AuditIpcMode) {

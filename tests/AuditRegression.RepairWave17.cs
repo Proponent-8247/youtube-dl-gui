@@ -372,6 +372,8 @@ internal static partial class AuditRegression {
         Test("SECURITY.AuditVerificationUsesImmutableReleaseBase", AuditVerificationUsesImmutableReleaseBase);
         Test("SECURITY.ReviewedRegressionInventoryCannotShrink", ReviewedRegressionInventoryCannotShrink);
         Test("SECURITY.AuthenticodeTrustChecksWholeSignerChainRevocation", AuthenticodeTrustChecksWholeSignerChainRevocation);
+        Test("SECURITY.ApplicationSignaturePolicyRequiresIndependentPublisherAndRejectsDowngrade", ApplicationSignaturePolicyRequiresIndependentPublisherAndRejectsDowngrade);
+        Test("SECURITY.ApplicationAuthenticityInspectsExactUnsignedPeAndRejectsMalformedSignatureTable", ApplicationAuthenticityInspectsExactUnsignedPeAndRejectsMalformedSignatureTable);
         Test("SECURITY.ProviderDiscoveryUsesFullyInitializedPersistedType", ProviderDiscoveryUsesFullyInitializedPersistedType);
         Test("SECURITY.ArgumentReferenceMatchesRuntimeParser", ArgumentReferenceMatchesRuntimeParser);
         Test("RESOURCE.ExceptionDialogRollDisposesCryptographicGenerator", ExceptionDialogRollDisposesCryptographicGenerator);

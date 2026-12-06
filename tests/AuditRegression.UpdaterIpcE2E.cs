@@ -207,8 +207,12 @@ internal static partial class AuditRegression {
         File.Copy(debugApp, state.AppPath);
         File.Copy(debugUpdater, updaterPath);
         state.OriginalHash = FileSha256(state.AppPath);
-        state.Payload = new byte[4096];
-        for (int i = 0; i < state.Payload.Length; i++) state.Payload[i] = (byte)((i * 31 + 17) & 0xff);
+        // Actual unsigned application PE with a distinct digest; the
+        // production authenticity gate must execute even in DEBUG IPC tests.
+        state.Payload = File.ReadAllBytes(debugApp).Concat(
+            Encoding.ASCII.GetBytes("AUDIT-UPDATE-" + Guid.NewGuid().ToString("N"))).ToArray();
+        if (scenario == "wrong-application")
+            state.Payload = File.ReadAllBytes(debugUpdater);
         state.PayloadHash = V011Sha256(state.Payload);
         state.MainResult = Path.Combine(state.Root, "main-result.txt");
         state.UpdaterResult = Path.Combine(state.Root, "updater-result.txt");
@@ -306,6 +310,24 @@ internal static partial class AuditRegression {
             Equal(V011RequireValue(main, "app-update-size", "main"), V011RequireValue(updater, "update-size", "updater"));
             Equal(V011RequireValue(main, "app-copydata-size", "main"), V011RequireValue(updater, "copydata-size", "updater"));
             Equal(state.PayloadHash, FileSha256(state.AppPath));
+            Require(V011RequireValue(updater, "application-trust", "updater").Contains("publisher not authenticated"),
+                "Unsigned compatibility path was not explicitly classified");
+        }
+    }
+
+    private static void ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash() {
+        using (V011Scenario state = V011Start("wrong-application", true)) {
+            V011WaitFor(state.MainResult, "ack", 10000);
+            Dictionary<string, string> updater = V011WaitForOutcome(state, "rollback", 20000,
+                "cancelled", "replacement");
+            Require(state.Main.WaitForExit(10000), "Parent did not exit after acknowledgement");
+            Require(state.Updater.WaitForExit(10000), "Updater did not exit after authenticity refusal");
+            updater = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(updater, "trust-rejected", "updater"));
+            Require(!updater.ContainsKey("replacement"), "Unrelated executable was installed");
+            Equal(state.OriginalHash, FileSha256(state.AppPath));
+            Require(!File.Exists(state.AppPath + ".old"), "Refused release changed backup state");
+            Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
         }
     }
 
@@ -446,6 +468,7 @@ internal static partial class AuditRegression {
     private static void RunV011Tests() {
         Test("V011.EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords", V011EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords);
         Test("V011.ActualUpdaterExecutablesExchangeBoundPacket", ActualUpdaterExecutablesExchangeBoundPacket);
+        Test("V011.ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash", ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash);
         Test("V011.ActualUpdaterCancellationLeavesApplicationUntouched", ActualUpdaterCancellationLeavesApplicationUntouched);
         Test("V011.ActualUpdaterRollbackRestoresApplication", ActualUpdaterRollbackRestoresApplication);
         Test("V011.UpdaterRestartNeverDiscardsSoleRecoveryExecutable", UpdaterRestartNeverDiscardsSoleRecoveryExecutable);

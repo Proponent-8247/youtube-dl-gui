@@ -307,4 +307,82 @@ internal static class ExecutableTrust {
             return SignatureStatus.Invalid;
         }
     }
+    // Reviewed, compiled-in SHA-256 hashes of the DER signing certificates.
+    // Empty until the owner independently enrolls a publisher. No value from
+    // GitHub metadata, environment, a candidate certificate, or an INI file
+    // can enroll itself. Explicit rotation may add multiple reviewed pins.
+    private static readonly string[] ApprovedApplicationPublisherSha256 = [];
+    private const bool AllowLegacyUnsignedApplication = true;
+
+    private static bool IsSha256(string? value) => value is not null && value.Length == 64 && value.All(Uri.IsHexDigit);
+
+    internal static bool IsApplicationSignatureAllowed(SignatureStatus candidate, string? publisher,
+            SignatureStatus? installed, string[] approved, bool allowLegacyUnsigned, out string detail) {
+        if (candidate == SignatureStatus.Unsigned && publisher is null) {
+            if (allowLegacyUnsigned && (installed is null || installed == SignatureStatus.Unsigned)) {
+                detail = "Legacy unsigned release: SHA-256 integrity only; publisher not authenticated.";
+                return true;
+            }
+            detail = "Unsigned release refused: signed or indeterminate installed application, or legacy compatibility disabled.";
+            return false;
+        }
+        if (candidate != SignatureStatus.Valid || !IsSha256(publisher)) {
+            detail = "Application signature is invalid, revoked, or indeterminate.";
+            return false;
+        }
+        if (approved is null || approved.Length == 0 || approved.Any(pin => !IsSha256(pin))
+            || !approved.Any(pin => string.Equals(pin, publisher, StringComparison.OrdinalIgnoreCase))) {
+            detail = "Application publisher is not independently enrolled in this updater.";
+            return false;
+        }
+        detail = "Application publisher and certificate-chain trust verified.";
+        return true;
+    }
+
+    internal static bool VerifyApplicationRelease(string stagedPath, string installedPath,
+            string expectedDigest, out string detail) {
+        detail = "Application release could not be verified.";
+        if (!IsSha256(expectedDigest) || string.IsNullOrWhiteSpace(stagedPath)
+            || string.IsNullOrWhiteSpace(installedPath)) return false;
+        try {
+            if ((File.GetAttributes(stagedPath) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
+                return false;
+            // Bind the mandatory digest and signature evaluation to a single
+            // opened file, denying writes/deletes during both checks.
+            using FileStream staged = File.Open(stagedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using SHA256 sha = SHA256.Create();
+            string digest = BitConverter.ToString(sha.ComputeHash(staged)).Replace("-", "");
+            if (!string.Equals(digest, expectedDigest, StringComparison.OrdinalIgnoreCase)) {
+                detail = "Application release SHA-256 mismatch.";
+                return false;
+            }
+            if (!string.Equals(System.Reflection.AssemblyName.GetAssemblyName(stagedPath).Name,
+                    "youtube-dl-gui", StringComparison.OrdinalIgnoreCase)) {
+                detail = "Downloaded executable is not the application assembly.";
+                return false;
+            }
+            SignatureStatus candidate = InspectOpened(stagedPath, staged, out string? publisher);
+            SignatureStatus? installed = null;
+            try {
+                FileAttributes attributes = File.GetAttributes(installedPath);
+                if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) {
+                    detail = "Installed application path is not an ordinary executable.";
+                    return false;
+                }
+                installed = Inspect(installedPath, out _);
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+            return IsApplicationSignatureAllowed(candidate, publisher, installed,
+                ApprovedApplicationPublisherSha256, AllowLegacyUnsignedApplication, out detail);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or CryptographicException or BadImageFormatException or ExternalException
+            or DllNotFoundException or EntryPointNotFoundException or System.Security.SecurityException
+            or NotSupportedException) {
+            detail = "Application release verification could not establish trust (" + ex.GetType().Name + ").";
+            return false;
+        }
+    }
+
 }

@@ -317,8 +317,10 @@ internal static class DownloadHistory {
 
     internal static void AcquireOutputDirectoryGuards(DownloadHistoryLease lease, string root,
         string directory, Func<bool>? cancellationRequested) {
-        if (!PathEquals(root, GetLibraryRoot()))
-            throw new InvalidOperationException("The active download root changed after command preparation.");
+        // Prepared commands retain the root and output directory they were
+        // generated for. The native archive is path-independent; later GUI
+        // root changes must not redirect an already prepared command. Pin
+        // the original destination, never the current mutable setting.
         if (cancellationRequested?.Invoke() == true) throw new OperationCanceledException();
         string rootPath = Path.GetFullPath(root);
         // The explicitly selected library root may itself be a mount/junction.

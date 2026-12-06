@@ -3852,7 +3852,16 @@ internal static partial class AuditRegression {
             Set(fixture.Downloads, null, "downloadPath", futureDownloads);
 
             Equal(archive, fixture.History.GetProperty("EffectiveArchivePath", All).GetValue(null, null));
-            using (IDisposable lease = (IDisposable)Call(preparedExecution.GetType(), preparedExecution, "AcquireValidatedLease")) { }
+            using (IDisposable lease = (IDisposable)Call(preparedExecution.GetType(), preparedExecution, "AcquireValidatedLease")) {
+                bool blocked = false;
+                try { Directory.Move(fixture.Root, fixture.Root + "-moved"); }
+                catch (IOException) { blocked = true; }
+                catch (UnauthorizedAccessException) { blocked = true; }
+                Require(blocked, "Prepared original output root was not held");
+                string probe = Path.Combine(futureDownloads, "writable.txt");
+                File.WriteAllText(probe, "new root remains usable");
+                File.Delete(probe);
+            }
             fixture.History.GetField("PreparedKey", All).SetValue(null, null);
             object nextExecution;
             Equal(true, DownloadHistoryArguments(fixture.History, "%(title)s-%(id)s.%(ext)s", null, out arguments, out error, out nextExecution));

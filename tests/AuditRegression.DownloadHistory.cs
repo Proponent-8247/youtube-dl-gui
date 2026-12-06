@@ -2070,6 +2070,67 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void DownloadHistoryIgnoresOnlyOwnedPostprocessWorkingMedia() {
+        const string id = "9qFjkwAElDs", other = "9qFjkwAElDt";
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            string owner = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Parent-" + id + ".mp4", "Youtube", id);
+            string temp = DownloadHistoryWriteMedia(fixture.Root, "Parent-" + id + ".temp.mp4");
+            string keyframes = DownloadHistoryWriteMedia(fixture.Root, "Parent-" + id + ".keyframes.temp.mp4");
+            string absentOwner = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Missing-" + other + ".mp4", "Youtube", other);
+            File.Delete(absentOwner);
+            string unfinished = DownloadHistoryWriteMedia(fixture.Root, "Missing-" + other + ".temp.mp4");
+            string[] paths = { owner, Path.ChangeExtension(owner, ".info.json"), temp, keyframes, unfinished,
+                Path.ChangeExtension(absentOwner, ".info.json") };
+            byte[][] before = paths.Select(File.ReadAllBytes).ToArray();
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(rebuilt));
+            Equal(1, Get(rebuilt, "CompletedMedia"));
+            Equal(1, Get(rebuilt, "IdentifiedMedia"));
+            Equal(0, Get(rebuilt, "UnresolvedMedia"));
+            Equal("youtube " + id, DownloadHistoryArchiveLines(fixture.Archive).Single());
+            for (int i = 0; i < paths.Length; i++)
+                Require(before[i].SequenceEqual(File.ReadAllBytes(paths[i])), "Recovery modified working/owner file: " + paths[i]);
+        }
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            DownloadHistoryWriteMediaWithInfo(fixture.Root, "Parent-" + id + ".mp4", "Youtube", id);
+            string unowned = DownloadHistoryWriteMedia(fixture.Root, "Unrelated-" + id + ".temp.mp4");
+            byte[] before = File.ReadAllBytes(unowned);
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal(false, DownloadHistoryCanReconcile(rebuilt));
+            Equal(1, Get(rebuilt, "UnresolvedMedia"));
+            Require(!File.Exists(fixture.Archive), "Unowned .temp file caused a ledger rewrite");
+            Require(before.SequenceEqual(File.ReadAllBytes(unowned)), "Unowned file modified");
+        }
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            Set(fixture.Downloads, null, "fileNameSchema", "%(title)s-%(id)s.temp.%(ext)s");
+            string owner = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Literal-" + id + ".temp.mp4", "Youtube", id);
+            string temp = DownloadHistoryWriteMedia(fixture.Root, "Literal-" + id + ".temp.temp.mp4");
+            string keyframes = DownloadHistoryWriteMedia(fixture.Root, "Literal-" + id + ".temp.keyframes.temp.mp4");
+            string[] paths = { owner, Path.ChangeExtension(owner, ".info.json"), temp, keyframes };
+            byte[][] before = paths.Select(File.ReadAllBytes).ToArray();
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(rebuilt));
+            Equal(1, Get(rebuilt, "CompletedMedia"));
+            Equal("youtube " + id, DownloadHistoryArchiveLines(fixture.Archive).Single());
+            for (int i = 0; i < paths.Length; i++)
+                Require(before[i].SequenceEqual(File.ReadAllBytes(paths[i])), "Literal-schema media modified");
+        }
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            // Both a historical plain schema and a literal .temp schema
+            // are known. Ambiguity must not hide canonical user media.
+            Set(fixture.Downloads, null, "fileNameSchema", "%(title)s-%(id)s.temp.%(ext)s");
+            fixture.History.GetField("fKnownFileNameSchemas", All).SetValue(null, "%(title)s-%(id)s.%(ext)s");
+            DownloadHistoryWriteMediaWithInfo(fixture.Root, "Ambiguous-" + id + ".mp4", "Youtube", id);
+            string canonical = DownloadHistoryWriteMedia(fixture.Root, "Ambiguous-" + id + ".temp.mp4");
+            byte[] before = File.ReadAllBytes(canonical);
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal(false, DownloadHistoryCanReconcile(rebuilt));
+            Equal(1, Get(rebuilt, "UnresolvedMedia"));
+            Require(!File.Exists(fixture.Archive), "Ambiguous literal .temp media was hidden");
+            Require(before.SequenceEqual(File.ReadAllBytes(canonical)), "Ambiguous media modified");
+        }
+    }
+
     private static void DownloadHistoryRebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss() {
         const string id = "9qFjkwAElDs";
 
@@ -4065,6 +4126,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.EscapesProtectedChapterPathArgument", DownloadHistoryEscapesProtectedChapterPathArgument);
         Test("DOWNLOAD_HISTORY.RecognizesSplitChapterIds", DownloadHistoryRecognizesSplitChapterIds);
         Test("DOWNLOAD_HISTORY.RebuildsDerivedMediaAfterTotalArchiveLoss", DownloadHistoryRebuildsDerivedMediaAfterTotalArchiveLoss);
+        Test("DOWNLOAD_HISTORY.IgnoresOnlyOwnedPostprocessWorkingMedia", DownloadHistoryIgnoresOnlyOwnedPostprocessWorkingMedia);
         Test("DOWNLOAD_HISTORY.RebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss", DownloadHistoryRebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss);
         Test("DOWNLOAD_HISTORY.ValidatesRetainedFormatComponents", DownloadHistoryValidatesRetainedFormatComponents);
         Test("DOWNLOAD_HISTORY.DisambiguatesCleanMergedFormatIds", DownloadHistoryDisambiguatesCleanMergedFormatIds);

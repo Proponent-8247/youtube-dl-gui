@@ -135,6 +135,8 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 4 && args[0] == "--updater-fatal-child")
+            return RunUpdaterFatalChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--conversion-guard-child")
             return RunExtendedConverterGuardChild(args[1], args[2]);
         if (args.Contains("--simulate") || args.Contains("-show_streams")) {

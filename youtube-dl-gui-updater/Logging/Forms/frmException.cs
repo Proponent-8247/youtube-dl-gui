@@ -188,7 +188,7 @@ internal sealed partial class frmException : Form {
             rtbExceptionDetails.Text = ReportedException.ExceptionType switch {
                 ExceptionType.Caught => $"A caught {ReportedException.Exception.GetType().Name} occurred.",
                 ExceptionType.Unhandled => $"An unrecoverable {ReportedException.Exception.GetType().Name} occurred and the application will exit.",
-                ExceptionType.ThreadException => $"An uncaught {ReportedException.Exception.GetType().Name} occurred and the application may resume.",
+                ExceptionType.ThreadException => $"An uncaught {ReportedException.Exception.GetType().Name} occurred and the updater will exit.",
                 _ => $"A caught {ReportedException.Exception.GetType().Name} occurred and the state of the application is undeterminable.",
             } + "\n\n";
 
@@ -300,7 +300,7 @@ internal sealed partial class frmException : Form {
                     rtbExceptionDetails.Text = ReportedException.ExceptionType switch {
                         ExceptionType.Caught => "A caught unknown-typed exception occured.",
                         ExceptionType.Unhandled => "An unrecoverable unknown-typed exception occurred, and the application may exit.",
-                        ExceptionType.ThreadException => "An uncaught unknown-typed exception occurred and the application may resume.",
+                        ExceptionType.ThreadException => "An uncaught unknown-typed exception occurred and the updater will exit.",
                         _ => "A caught unknown-typed exception occurred and the state of the application is undeterminable.",
                     } + "\n\n" + $"{(ReportedException.ExtraMessage is not null ? $"\n\n{ReportedException.ExtraMessage}" : "")}\n";
                 } break;

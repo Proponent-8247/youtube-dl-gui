@@ -1,5 +1,4 @@
-﻿#define ALLOWUNHANDLEDCATCHING
-namespace murrty.logging;
+﻿namespace murrty.logging;
 
 using System.Management;
 using System.Windows.Forms;
@@ -30,37 +29,64 @@ public static class Log {
     public static bool AllowWritingToFile { get; set; } = false;
     #endregion
 
-    static Log() {
-#if RELEASE && ALLOWUNHANDLEDCATCHING
-        try {
-            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-            AppDomain.CurrentDomain.UnhandledException += (sender, exception) => {
-                ExceptionInfo NewException = new((Exception)exception.ExceptionObject) {
-                    ExceptionTime = DateTime.Now,
-                    ExceptionType = exception.IsTerminating ? ExceptionType.Unhandled : ExceptionType.Caught,
-                    AllowRetry = false
-                };
-                AddExceptionToLog(NewException);
-                using frmException ExceptionDisplay = new(NewException);
-                ExceptionDisplay.ShowDialog();
-            };
+    // Register explicitly before creating any WinForms handle. Release
+    // configuration need not define a project-specific RELEASE symbol.
+    private static int ProductionHooksInstalled;
+    private static int FatalExceptionHandling;
 
-            Application.ThreadException += (sender, exception) => {
-                ExceptionInfo NewException = new(exception.Exception) {
-                    ExceptionTime = DateTime.Now,
-                    ExceptionType = ExceptionType.ThreadException,
-                    AllowRetry = false
-                };
-                AddExceptionToLog(NewException);
-                using frmException ExceptionDisplay = new(NewException);
-                ExceptionDisplay.ShowDialog();
-            };
-        }
-        catch (Exception ex) {
-            ReportException(ex);
-        }
+    internal static bool InstallProductionExceptionHandlers() {
+#if DEBUG
+        return false;
+#else
+        if (Interlocked.CompareExchange(ref ProductionHooksInstalled, 1, 0) != 0)
+            return true;
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (sender, args) =>
+            HandleFatalException(args.Exception, ExceptionType.ThreadException);
+        AppDomain.CurrentDomain.UnhandledException += (sender, args) =>
+            HandleFatalException(args.ExceptionObject as Exception ??
+                new InvalidOperationException("Unhandled non-Exception object."), ExceptionType.Unhandled);
+        return true;
 #endif
+    }
 
+    private static void HandleFatalException(Exception exception, ExceptionType type) {
+        // Do not resume an update after an uncaught exception. The durable
+        // replacement receipt is the recovery authority if rollback cannot
+        // finish. Prevent recursively opened fatal-exception dialogs.
+        if (Interlocked.Exchange(ref FatalExceptionHandling, 1) != 0) {
+            Environment.Exit(1);
+            return;
+        }
+        Program.ExitCode = 1;
+        try {
+            Program.CancelToken.Cancel();
+        }
+        catch (Exception cancelError) {
+            System.Diagnostics.Trace.WriteLine(cancelError);
+        }
+        try {
+            ExceptionInfo info = new(exception) {
+                ExceptionTime = DateTime.Now,
+                ExceptionType = type,
+                AllowRetry = false,
+                AllowAbort = false,
+                // Also works if the exception happens before localization.
+                FromLanguage = true,
+                SkipDwmComposition = true
+            };
+            DisplayException(info, AllowWritingToFile);
+        }
+        catch (Exception displayError) {
+            System.Diagnostics.Trace.WriteLine(exception);
+            System.Diagnostics.Trace.WriteLine(displayError);
+        }
+        finally {
+            Environment.Exit(1);
+        }
+    }
+
+    static Log() {
         try {
             ManagementObjectSearcher MgtSearcher = new("SELECT * FROM Win32_OperatingSystem");
         ManagementObject MgtInfo = MgtSearcher?.Get().Cast<ManagementObject>().FirstOrDefault();

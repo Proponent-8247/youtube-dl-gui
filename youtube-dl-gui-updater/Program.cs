@@ -41,6 +41,7 @@ static class Program {
 
     [STAThread]
     static int Main(string[] args) {
+        Log.InstallProductionExceptionHandlers();
 #if DEBUG
         Language.LoadInternalEnglish();
 #else

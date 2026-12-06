@@ -782,17 +782,25 @@ public partial class frmSettings : LocalizedForm {
                 return;
             }
 
-            if (!await Updater.CheckForYoutubeDlUpdate(true)) {
-                Log.MessageBox(Language.dlgUpateYoutubeDlNoUpdateRequired.Format(Verification.YoutubeDlVersion ?? "Unknown", Updater.LatestYoutubeDl?.VersionTag ?? "unknown"), MessageBoxButtons.OK);
-                return;
-            }
-
-            if (Updater.UpdateYoutubeDl(false, UpdateLocation)) {
-                System.Media.SystemSounds.Asterisk.Play();
-                Log.MessageBox(Language.dlgUpdatedYoutubeDl, MessageBoxButtons.OK);
-            }
-            else {
-                System.Media.SystemSounds.Hand.Play();
+            switch (await Updater.RunProviderUpdateAsync(true, false, UpdateLocation, false)) {
+                case Updater.ProviderUpdateOutcome.Current:
+                    Log.MessageBox(Language.dlgUpateYoutubeDlNoUpdateRequired.Format(Verification.YoutubeDlVersion ?? "Unknown", Updater.LatestYoutubeDl?.VersionTag ?? "unknown"), MessageBoxButtons.OK);
+                    break;
+                case Updater.ProviderUpdateOutcome.Installed:
+                    System.Media.SystemSounds.Asterisk.Play();
+                    Log.MessageBox(Language.dlgUpdatedYoutubeDl, MessageBoxButtons.OK);
+                    break;
+                case Updater.ProviderUpdateOutcome.Busy:
+                    Log.Write("Provider update not started: another provider operation is running.");
+                    System.Media.SystemSounds.Hand.Play();
+                    break;
+                case Updater.ProviderUpdateOutcome.SelectionChanged:
+                    Log.Write("Provider update not started: the provider selection changed.");
+                    System.Media.SystemSounds.Hand.Play();
+                    break;
+                default:
+                    System.Media.SystemSounds.Hand.Play();
+                    break;
             }
         });
         RestoreToolButtonWhenComplete(Operation, btnSettingsRedownloadYoutubeDl, UiContext);

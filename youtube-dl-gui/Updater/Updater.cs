@@ -484,88 +484,111 @@ internal static class Updater {
     /// Checks for a update to youtube-dl, and forks.
     /// </summary>
     /// <param name="ForceCheck"></param>
-    public static async Task<bool> CheckForYoutubeDlUpdate(bool ForceCheck = false) {
+    internal enum ProviderUpdateOutcome { Busy, SelectionChanged, Current, Available, Refused, Installed }
+
+    // Capture identity and the ownership decision before yielding for metadata.
+    // An operation must never calculate its write target from a later selection.
+    private sealed class ProviderUpdateSelection {
+        internal readonly int TypeIndex = Verification.GetYoutubeDlType();
+        internal readonly bool StaticConfigured = General.UseStaticYtdl;
+        internal readonly string StaticPath = General.ytdlPath;
+        internal readonly string ManagedPath;
+        internal readonly bool CanManage;
+        internal readonly string? FirstRunPath;
+
+        internal ProviderUpdateSelection(bool FirstRun) {
+            ManagedPath = Verification.GetManagedYoutubeDlUpdatePath(TypeIndex);
+            CanManage = Verification.CanManageConfiguredYoutubeDlPath(StaticConfigured, StaticPath, ManagedPath);
+            FirstRunPath = FirstRun && !CanManage
+                ? Verification.GetExplicitFirstRunYoutubeDlInstallPath(TypeIndex, StaticConfigured, StaticPath) : null;
+        }
+
+        internal bool IsCurrent() =>
+            TypeIndex == Verification.GetYoutubeDlType()
+            && StaticConfigured == General.UseStaticYtdl
+            && (!StaticConfigured || string.Equals(StaticPath, General.ytdlPath, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // Startup, settings, and first-run use one lease across release lookup,
+    // the decision, and the modal replacement. Busy is not "up to date."
+    internal static async Task<ProviderUpdateOutcome> RunProviderUpdateAsync(bool ForceCheck,
+        bool Internal, System.Drawing.Point? Location, bool FirstRun) {
         if (Interlocked.CompareExchange(ref ProviderOperationRunning, 1, 0) != 0) {
-            Log.Write("Provider update check skipped: another provider check/install is already running.");
-            return false;
+            Log.Write("Provider operation busy: another provider check/install owns the lease.");
+            return ProviderUpdateOutcome.Busy;
         }
         try {
-        int TypeIndex = Verification.GetYoutubeDlType();
-        if (LatestYoutubeDl is null || LatestYoutubeDl.VersionTag is null || LatestYoutubeDlType != TypeIndex || ForceCheck) {
-            bool CanRetry;
-
-            do {
-                try {
-                    Log.Write("Manually checking for youtube-dl update...");
-                    // Always get the latest ytdl version regardless of if the application exists.
-                    await GetLatestYoutubeDl(TypeIndex);
-                    if (Verification.GetYoutubeDlType() != TypeIndex) {
-                        Log.Write("Provider selection changed during release lookup; discard the outdated check.");
-                        return false;
-                    }
-
-                    // If the file does not exist, it needs to be re-downloaded.
-                    if (!Verification.YoutubeDlAvailable || LatestYoutubeDl is null) {
-                        return true;
-                    }
-
-                    // Set the is-latest flag in the git data for the ytdl tag.
-                    LatestYoutubeDl.IsNewerVersion = Verification.YoutubeDlVersion != LatestYoutubeDl.VersionTag;
-
-                    // Return the flag.
-                    return LatestYoutubeDl.IsNewerVersion;
-                }
-                catch (ApiParsingException APEx) {
-                    if (Log.ReportRetriableException(APEx) != DialogResult.Retry)
-                        return false;
-
-                    CanRetry = true;
-                }
-                catch (WebException WebEx) {
-                    if (Log.ReportRetriableException(WebEx, GithubLinks.ApplicationDownloadUrl.Format(
-                        GithubLinks.ProviderRepos[TypeIndex].User,
-                        GithubLinks.ProviderRepos[TypeIndex].Repo,
-                        GithubLinks.ProviderRepos[TypeIndex].FriendlyName,
-                        LatestYoutubeDl?.VersionTag ?? "0")) != DialogResult.Retry) {
-                        return false;
-                    }
-
-                    CanRetry = true;
-                }
-                catch (ThreadAbortException) {
-                    return false;
-                }
-                catch (Exception ex) {
-                    if (Log.ReportRetriableException(ex) != DialogResult.Retry) {
-                        return false;
-                    }
-
-                    CanRetry = true;
-                }
-            } while (CanRetry);
-        }
-
-        Log.Write("Assuming the update check finished.");
-
-        if (LatestYoutubeDl is null) {
-            Log.ReportException(new InvalidOperationException("LatestYoutubeDl is still null!"));
-            return false;
-        }
-
-        Log.Write($"Found youtube-dl version: {LatestYoutubeDl.VersionTag}");
-        return LatestYoutubeDl.IsNewerVersion;
+            ProviderUpdateSelection selection = new(FirstRun);
+            if (Internal) {
+                Log.Write("Provider self-update is disabled because the replacement cannot be independently verified.");
+                return ProviderUpdateOutcome.Refused;
+            }
+            ProviderUpdateOutcome check = await CheckProviderCoreAsync(ForceCheck, selection);
+            if (check != ProviderUpdateOutcome.Available) return check;
+            return InstallProviderCore(selection, LatestYoutubeDl, Location);
         }
         finally { Interlocked.Exchange(ref ProviderOperationRunning, 0); }
     }
 
-    /// <summary>
-    /// Updates the current youtube-dl provider to the latest version.
-    /// </summary>
-    /// <param name="Internal">Whether to use the youtube-dl providers' internal updater as opposed to youtube-dl-guis' updater.</param>
-    /// <param name="Location">The location where the generic downloader should appear.</param>
-    /// <returns><see langword="true"/> if the youtube-dl provider update has went through regardless of success; otherwise, <see langword="false"/>.</returns>
-    // Restrict first-run provisioning consent to the active call/async flow.
-    // The established public updater signatures remain unchanged for callers.
+    // Kept for existing check-only callers. The normal update transaction
+    // uses RunProviderUpdateAsync and never releases its lease between phases.
+    public static async Task<bool> CheckForYoutubeDlUpdate(bool ForceCheck = false) {
+        if (Interlocked.CompareExchange(ref ProviderOperationRunning, 1, 0) != 0) {
+            Log.Write("Provider update check skipped: another provider operation is running.");
+            return false;
+        }
+        try {
+            return await CheckProviderCoreAsync(ForceCheck, new(false)) == ProviderUpdateOutcome.Available;
+        }
+        finally { Interlocked.Exchange(ref ProviderOperationRunning, 0); }
+    }
+
+    private static async Task<ProviderUpdateOutcome> CheckProviderCoreAsync(bool ForceCheck, ProviderUpdateSelection selection) {
+        int TypeIndex = selection.TypeIndex;
+        GithubData? release = LatestYoutubeDlType == TypeIndex ? LatestYoutubeDl : null;
+        if (release is null || release.VersionTag is null || ForceCheck) {
+            while (true) {
+                if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+                try {
+                    release = await GetLatestYoutubeDl(TypeIndex);
+                    break;
+                }
+                catch (ApiParsingException ex) {
+                    if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+                    if (Log.ReportRetriableException(ex) != DialogResult.Retry) return ProviderUpdateOutcome.Refused;
+                }
+                catch (WebException ex) {
+                    if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+                    if (Log.ReportRetriableException(ex, GithubLinks.ApplicationDownloadUrl.Format(
+                        GithubLinks.ProviderRepos[TypeIndex].User,
+                        GithubLinks.ProviderRepos[TypeIndex].Repo,
+                        GithubLinks.ProviderRepos[TypeIndex].FriendlyName,
+                        release?.VersionTag ?? "0")) != DialogResult.Retry) return ProviderUpdateOutcome.Refused;
+                }
+                catch (ThreadAbortException) { return ProviderUpdateOutcome.Refused; }
+                catch (OperationCanceledException) { return ProviderUpdateOutcome.Refused; }
+                catch (Exception ex) {
+                    if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+                    if (Log.ReportRetriableException(ex) != DialogResult.Retry) return ProviderUpdateOutcome.Refused;
+                }
+            }
+        }
+        if (!selection.IsCurrent()) {
+            Log.Write("Provider selection changed during release lookup; discard the outdated check.");
+            return ProviderUpdateOutcome.SelectionChanged;
+        }
+        if (release is null || string.IsNullOrWhiteSpace(release.VersionTag)) return ProviderUpdateOutcome.Refused;
+        // The cache is presentation/check-only state, published only after
+        // the original provider identity has been revalidated.
+        release.IsNewerVersion = !Verification.YoutubeDlAvailable || Verification.YoutubeDlVersion != release.VersionTag;
+        LatestYoutubeDl = release;
+        LatestYoutubeDlType = TypeIndex;
+        return release.IsNewerVersion ? ProviderUpdateOutcome.Available : ProviderUpdateOutcome.Current;
+    }
+
+    // First-run provisioning consent for legacy callers and FFmpeg is
+    // confined to the current async flow. The combined provider operation
+    // receives first-run consent explicitly, rather than through UI state.
     private static readonly AsyncLocal<bool> FirstRunProvisioningConsent = new();
 
     internal static bool InstallFirstTimeYoutubeDl(System.Drawing.Point? Location) {
@@ -588,55 +611,48 @@ internal static class Updater {
             return false;
         }
         try {
-        if (Internal) {
-            Log.Write("Provider self-update is disabled because the replacement executable cannot be independently verified before installation.");
-            return CanUseProviderSelfUpdater();
-        }
-        else {
-            // First-time installation follows a separate user-confirmed, create-only path.
-            // Routine update calls cannot overwrite externally managed static/PATH tools.
-            bool managed = Verification.CanManageConfiguredYoutubeDlPath();
-            string? firstRunTarget = !managed && FirstRunProvisioningConsent.Value
-                ? Verification.GetExplicitFirstRunYoutubeDlInstallPath() : null;
-            if (!managed && firstRunTarget is null) {
-                Log.Write("Provider update refused: the configured static executable is externally managed or the requested new first-run path is occupied.");
-                return false;
+            if (Internal) {
+                Log.Write("Provider self-update is disabled because the replacement executable cannot be independently verified before installation.");
+                return CanUseProviderSelfUpdater();
             }
-            int TypeIndex = Verification.GetYoutubeDlType();
-            if (LatestYoutubeDl is null || LatestYoutubeDlType != TypeIndex) {
-                Log.Write("Provider selection changed; check its release before downloading an update.");
-                return false;
-            }
-
-            if (Verification.YoutubeDlAvailable && !LatestYoutubeDl.IsNewerVersion) {
-                return false;
-            }
-
-            Log.Write($"Downloading youtube-dl version {LatestYoutubeDl.VersionTag}.");
-
-            string ProviderFileName = GithubLinks.ProviderRepos[TypeIndex].FriendlyName + ".exe";
-            if (!TryGetProviderAsset(LatestYoutubeDl, ProviderFileName, out string? DownloadUrl, out _, out _, out _) ||
-                DownloadUrl.IsNullEmptyWhitespace() || LatestYoutubeDl.ExecutableHash.IsNullEmptyWhitespace()) {
-                Log.Write("The provider release does not expose a verifiable executable asset.");
-                return false;
-            }
-            string ExpectedHash = LatestYoutubeDl.ExecutableHash!;
-            using frmGenericDownloadProgress Downloader = new(
-                DownloadUrl!,
-                firstRunTarget ?? Verification.GetManagedYoutubeDlUpdatePath(),
-                Location,
-                TempPath => VerifyDownloadedExecutable(TempPath, ExpectedHash),
-                firstRunTarget is not null);
-            if (Downloader.ShowDialog() != DialogResult.OK) {
-                return false;
-            }
-
-            Verification.RefreshYoutubeDlLocation();
-            LatestYoutubeDl.IsNewerVersion = false;
-            return true;
-        }
+            ProviderUpdateSelection selection = new(FirstRunProvisioningConsent.Value);
+            return InstallProviderCore(selection, LatestYoutubeDlType == selection.TypeIndex ? LatestYoutubeDl : null,
+                Location) == ProviderUpdateOutcome.Installed;
         }
         finally { Interlocked.Exchange(ref ProviderOperationRunning, 0); }
+    }
+
+    private static ProviderUpdateOutcome InstallProviderCore(ProviderUpdateSelection selection,
+        GithubData? release, System.Drawing.Point? Location) {
+        if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+        if (!selection.CanManage && selection.FirstRunPath is null) {
+            Log.Write("Provider update refused: external static path or occupied first-run target.");
+            return ProviderUpdateOutcome.Refused;
+        }
+        if (release is null || LatestYoutubeDlType != selection.TypeIndex) return ProviderUpdateOutcome.Refused;
+        if (Verification.YoutubeDlAvailable && !release.IsNewerVersion) return ProviderUpdateOutcome.Current;
+
+        string ProviderFileName = GithubLinks.ProviderRepos[selection.TypeIndex].FriendlyName + ".exe";
+        if (!TryGetProviderAsset(release, ProviderFileName, out string? DownloadUrl, out _, out _, out _) ||
+            DownloadUrl.IsNullEmptyWhitespace() || release.ExecutableHash.IsNullEmptyWhitespace()) {
+            Log.Write("The provider release does not expose a verifiable executable asset.");
+            return ProviderUpdateOutcome.Refused;
+        }
+        // All inputs to the modal downloader are operation-local. A
+        // selection change during its nested message loop cannot redirect
+        // the install or change its expected digest.
+        string expectedHash = release.ExecutableHash!;
+        string destination = selection.FirstRunPath ?? selection.ManagedPath;
+        if (!selection.IsCurrent()) return ProviderUpdateOutcome.SelectionChanged;
+        using frmGenericDownloadProgress downloader = new(
+            DownloadUrl!, destination, Location,
+            tempPath => VerifyDownloadedExecutable(tempPath, expectedHash),
+            selection.FirstRunPath is not null);
+        if (downloader.ShowDialog() != DialogResult.OK) return ProviderUpdateOutcome.Refused;
+
+        Verification.RefreshYoutubeDlLocation();
+        release.IsNewerVersion = false;
+        return ProviderUpdateOutcome.Installed;
     }
 
     private static bool TryDeleteFfmpegArchive(string FilePath) {
@@ -950,7 +966,7 @@ internal static class Updater {
     /// </summary>
     /// <param name="GitID">The youtube-dl fork ID from <seealso cref="GithubLinks.GitLinks.Repos"/>, authored by <seealso cref="GithubLinks.GitLinks.Users"/></param>
     /// <returns>The string of the latest version of the specified fork ID.</returns>
-    private static async Task GetLatestYoutubeDl(int GitID) {
+    private static async Task<GithubData> GetLatestYoutubeDl(int GitID) {
         if (GitID < 0 || GitID + 1 > GithubLinks.ProviderRepos.Length) {
             throw new ArgumentOutOfRangeException(nameof(GitID), GitID, "The GitID is invalid, youtube-dl cannot be redownloaded.");
         }
@@ -977,13 +993,7 @@ internal static class Updater {
         }
         CurrentRelease.ExecutableHash = ProviderDigest;
 
-        if (LatestYoutubeDlType == GitID && LatestYoutubeDl is not null && LatestYoutubeDl.VersionTag == CurrentRelease.VersionTag &&
-            string.Equals(LatestYoutubeDl.ExecutableHash, ProviderDigest, StringComparison.OrdinalIgnoreCase)) {
-            return;
-        }
-
-        LatestYoutubeDl = CurrentRelease;
-        LatestYoutubeDlType = GitID;
+        return CurrentRelease;
     }
     #endregion
 }

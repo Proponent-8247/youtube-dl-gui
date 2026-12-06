@@ -354,11 +354,9 @@ internal static class Program {
         }
 
         if (!Verification.YoutubeDlAvailable && Log.MessageBox(Language.dlgFirstTimeDownloadYoutubeDl, MessageBoxButtons.YesNo) == DialogResult.Yes) {
-            if (await Updater.CheckForYoutubeDlUpdate()) {
-                // The user has explicitly approved first-time installation. Allow
-                // a freshly configured, unoccupied static path, but never an overwrite.
-                Updater.InstallFirstTimeYoutubeDl(null);
-            }
+            // Explicit first-run consent remains create-only for a new static target.
+            // Keep the provider lease across metadata and installation.
+            await Updater.RunProviderUpdateAsync(false, false, null, true);
         }
 
         if (!Verification.FfmpegAvailable && Log.MessageBox(Language.dlgFirstTimeDownloadFfmpeg, MessageBoxButtons.YesNo) == DialogResult.Yes) {

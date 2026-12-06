@@ -33,8 +33,11 @@ internal static class Verification {
 
     static Verification() => Refresh();
 
-    public static string GetYoutubeDlProvider(bool IncludeExe) {
-        return Downloads.YtdlType switch {
+    public static string GetYoutubeDlProvider(bool IncludeExe) =>
+        GetYoutubeDlProvider(Downloads.YtdlType, IncludeExe);
+
+    internal static string GetYoutubeDlProvider(int Type, bool IncludeExe) {
+        return Type switch {
             (int)GitID.YtDlpNightly => "yt-dlp-nightly" + (IncludeExe ? ".exe" : ""),
             (int)GitID.YoutubeDl => "youtube-dl" + (IncludeExe ? ".exe" : ""),
             (int)GitID.YoutubeDlNightly => "youtube-dl-nightly" + (IncludeExe ? ".exe" : ""),
@@ -134,7 +137,10 @@ internal static class Verification {
     // authorizes overwriting tools installed by package managers or other apps.
     // Managed updates always target fixed filenames in this application's root.
     public static string GetManagedYoutubeDlUpdatePath() =>
-        Path.Combine(Program.ProgramPath, GetYoutubeDlProvider(true));
+        GetManagedYoutubeDlUpdatePath(Downloads.YtdlType);
+
+    internal static string GetManagedYoutubeDlUpdatePath(int Type) =>
+        Path.Combine(Program.ProgramPath, GetYoutubeDlProvider(Type, true));
 
     public static string GetManagedFfmpegUpdatePath() =>
         Path.Combine(Program.ProgramPath, "ffmpeg.exe");
@@ -151,7 +157,10 @@ internal static class Verification {
     // A user-selectable STATIC executable can still be used for execution, but
     // must not silently confer update ownership outside the app-owned location.
     public static bool CanManageConfiguredYoutubeDlPath() =>
-        !General.UseStaticYtdl || IsConfiguredUpdateTarget(General.ytdlPath, GetManagedYoutubeDlUpdatePath());
+        CanManageConfiguredYoutubeDlPath(General.UseStaticYtdl, General.ytdlPath, GetManagedYoutubeDlUpdatePath());
+
+    internal static bool CanManageConfiguredYoutubeDlPath(bool IsStatic, string? Configured, string Managed) =>
+        !IsStatic || IsConfiguredUpdateTarget(Configured, Managed);
 
     public static bool CanManageConfiguredFfmpegPath() =>
         !General.UseStaticFFmpeg || IsConfiguredUpdateTarget(General.ffmpegPath, GetManagedFfmpegUpdatePath());
@@ -183,8 +192,10 @@ internal static class Verification {
     }
 
     public static string? GetExplicitFirstRunYoutubeDlInstallPath() =>
-        GetUnoccupiedFirstRunTarget(General.UseStaticYtdl, General.ytdlPath,
-            GetYoutubeDlProvider(true), false);
+        GetExplicitFirstRunYoutubeDlInstallPath(Downloads.YtdlType, General.UseStaticYtdl, General.ytdlPath);
+
+    internal static string? GetExplicitFirstRunYoutubeDlInstallPath(int Type, bool IsStatic, string? Configured) =>
+        GetUnoccupiedFirstRunTarget(IsStatic, Configured, GetYoutubeDlProvider(Type, true), false);
 
     public static string? GetExplicitFirstRunFfmpegInstallPath() =>
         GetUnoccupiedFirstRunTarget(General.UseStaticFFmpeg, General.ffmpegPath, "ffmpeg.exe", true);

@@ -61,8 +61,7 @@ public partial class frmMain : LocalizedForm {
             }
             if (General.AutoUpdateYoutubeDl) {
                 try {
-                    if (await Updater.CheckForYoutubeDlUpdate())
-                        Updater.UpdateYoutubeDl(Downloads.useYtdlUpdater, this.Location);
+                    await Updater.RunProviderUpdateAsync(false, Downloads.useYtdlUpdater, this.Location, false);
                 }
                 catch (Exception ex) {
                     if (!(ex is ThreadAbortException or OperationCanceledException or TaskCanceledException))

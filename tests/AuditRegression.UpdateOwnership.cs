@@ -104,12 +104,13 @@ internal static partial class AuditRegression {
 
             string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));
             string source = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Updater", "Updater.cs"));
-            int providerBegin = source.IndexOf("public static bool UpdateYoutubeDl(", StringComparison.Ordinal);
+            int providerBegin = source.IndexOf("private sealed class ProviderUpdateSelection", StringComparison.Ordinal);
             int providerEnd = source.IndexOf("private static bool TryDeleteFfmpegArchive(", providerBegin);
             Require(providerBegin >= 0 && providerEnd > providerBegin, "Provider update source missing");
             string providerCode = source.Substring(providerBegin, providerEnd - providerBegin);
-            Require(providerCode.Contains("Verification.GetManagedYoutubeDlUpdatePath()") &&
-                providerCode.Contains("Verification.CanManageConfiguredYoutubeDlPath()") &&
+            Require(providerCode.Contains("Verification.GetManagedYoutubeDlUpdatePath(TypeIndex)") &&
+                providerCode.Contains("Verification.CanManageConfiguredYoutubeDlPath(StaticConfigured, StaticPath, ManagedPath)") &&
+                providerCode.Contains("selection.FirstRunPath ?? selection.ManagedPath") &&
                 !providerCode.Contains("Verification.YoutubeDlPath ??"),
                 "Updater still treats discovery or external static path as a writable provider target");
 

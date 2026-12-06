@@ -361,6 +361,7 @@ internal static partial class AuditRegression {
             Equal("1", V011RequireValue(updater, "rollback-injected", "updater"));
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(state.AppPath + ".old"), "Rollback left the old application sidecar behind");
+            Require(!File.Exists(state.AppPath + ".update-state"), "Rollback left a transaction receipt behind");
             Require(Directory.GetFiles(state.Root, "update.*.part").Length == 0, "Rollback left an update partial file");
         }
     }
@@ -380,12 +381,23 @@ internal static partial class AuditRegression {
             string live = Path.Combine(scratch, "youtube-dl-gui.exe");
             string backup = live + ".old";
             byte[] valid = File.ReadAllBytes(appExe);
-            // Crash after the old executable was moved, before replacement.
+            // A legacy/unowned application-shaped backup is not sufficient
+            // proof of ownership. Preserve it rather than promoting it.
             File.WriteAllBytes(backup, valid);
+            Equal(false, recover.Invoke(null, new object[] { live }));
+            Require(!File.Exists(live) && valid.SequenceEqual(File.ReadAllBytes(backup)),
+                "Unowned application-shaped backup was promoted or modified");
+            File.Move(backup, live);
+            string staged = (string)Call(form, null, "CreateUpdateDestinationPath", live);
+            File.WriteAllBytes(staged, valid.Concat(Encoding.ASCII.GetBytes("NEW")).ToArray());
+            Call(form, null, "CreateReplacementReceipt", live, staged, FileSha256(staged), CancellationToken.None);
+            File.Move(live, backup);
             Equal(true, recover.Invoke(null, new object[] { live }));
             Require(File.Exists(live) && !File.Exists(backup) &&
                 valid.SequenceEqual(File.ReadAllBytes(live)),
                 "Updater failed to restore the only recoverable previous application");
+            Require(!File.Exists(live + ".update-state") && !File.Exists(staged),
+                "Restored transaction retained its owned receipt or staged executable");
             // A subsequent network failure cannot delete the recovered executable.
             Require(valid.SequenceEqual(File.ReadAllBytes(live)), "Recovered executable was modified");
 
@@ -499,30 +511,44 @@ internal static partial class AuditRegression {
                 "Unexpected terminal state at " + phase + ": " + V011Describe(result));
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(backup), "Cancellation left a backup after restoring original at " + phase);
+            Require(!File.Exists(state.AppPath + ".update-state"), "Cancellation left a receipt after restoring original at " + phase);
             Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
         }
     }
 
     private static void ActualUpdaterCrashPreservesRecoveryStateAtMoveBoundaries() {
         Type form = LoadUpdaterAssembly().GetType("youtube_dl_gui_updater.frmUpdater", true);
-        foreach (string phase in new[] { "old-moved", "new-moved" }) {
+        foreach (string phase in new[] { "receipt-created", "old-moved", "new-moved" }) {
             using (V011Scenario state = V011Start("crash-" + phase, true)) {
                 V011WaitFor(state.MainResult, "ack", 10000);
                 V011WaitFor(state.UpdaterResult, phase + "-pending", 25000);
                 Require(state.Main.WaitForExit(10000), "Parent did not exit for crash fixture");
                 string backup = state.AppPath + ".old";
-                Equal(state.OriginalHash, FileSha256(backup));
+                if (phase == "receipt-created") {
+                    Equal(state.OriginalHash, FileSha256(state.AppPath));
+                    Require(!File.Exists(backup), "Receipt was not durable before old move");
+                }
+                else Equal(state.OriginalHash, FileSha256(backup));
+                Require(File.Exists(state.AppPath + ".update-state"), "Durable recovery receipt missing before termination");
                 Require(!state.Updater.HasExited, "Updater exited before hard termination");
                 state.Updater.Kill();
                 Require(state.Updater.WaitForExit(10000), "Hard-terminated updater still running");
                 // No cooperative finally or rollback ran: inspect crash residue
                 // before invoking the actual Release recovery preflight.
-                if (phase == "old-moved") {
+                if (phase == "receipt-created") {
+                    Equal(true, Call(form, null, "TryRestoreInterruptedBackup", state.AppPath));
+                    Equal(state.OriginalHash, FileSha256(state.AppPath));
+                    Require(!File.Exists(state.AppPath + ".update-state"), "Pre-move crash receipt not cleared after recovery");
+                    Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
+                }
+                else if (phase == "old-moved") {
                     Require(!File.Exists(state.AppPath), "Crash-before-new-live unexpectedly restored old");
                     Equal(1, Directory.GetFiles(state.Root, "update.*.part").Length);
                     Equal(true, Call(form, null, "TryRestoreInterruptedBackup", state.AppPath));
                     Equal(state.OriginalHash, FileSha256(state.AppPath));
                     Require(!File.Exists(backup), "Recovered original retained its old filename");
+                    Require(!File.Exists(state.AppPath + ".update-state"), "Recovered receipt was not cleared");
+                    Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
                 }
                 else {
                     Equal(state.PayloadHash, FileSha256(state.AppPath));
@@ -535,7 +561,7 @@ internal static partial class AuditRegression {
     }
 
     private static void RunV011Tests() {
-        foreach (string phase in new[] { "after-parent", "download", "hash", "old-moved", "new-moved" }) {
+        foreach (string phase in new[] { "after-parent", "download", "hash", "receipt-created", "old-moved", "new-moved" }) {
             string captured = phase;
             Test("V011.ActualUpdaterCloseAtPhase." + captured, () => ActualUpdaterCloseAtPhase(captured));
         }

@@ -82,8 +82,9 @@ internal static partial class AuditRegression {
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
-        string first = (string)Call(formType, null, "CreateUpdateDestinationPath");
-        string second = (string)Call(formType, null, "CreateUpdateDestinationPath");
+        string application = Path.Combine(Environment.CurrentDirectory, "youtube-dl-gui.exe");
+        string first = (string)Call(formType, null, "CreateUpdateDestinationPath", application);
+        string second = (string)Call(formType, null, "CreateUpdateDestinationPath", application);
         Require(!string.Equals(first, second, StringComparison.OrdinalIgnoreCase), "Updater reused the same partial path for independent operations");
         Equal(Path.GetFullPath(Environment.CurrentDirectory), Path.GetDirectoryName(Path.GetFullPath(first)));
         Equal(Path.GetFullPath(Environment.CurrentDirectory), Path.GetDirectoryName(Path.GetFullPath(second)));

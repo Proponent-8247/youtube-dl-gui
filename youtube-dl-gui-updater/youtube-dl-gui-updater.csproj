@@ -52,6 +52,9 @@
     <Compile Include="..\youtube-dl-gui\Updater\ExecutableTrust.cs">
       <Link>Classes\ExecutableTrust.cs</Link>
     </Compile>
+    <Compile Include="..\youtube-dl-gui\Updater\UpdateTransactionRecovery.cs">
+      <Link>Classes\UpdateTransactionRecovery.cs</Link>
+    </Compile>
     <Compile Include="Classes\Github.cs" />
     <Compile Include="Github\GithubAsset.cs" />
     <Compile Include="Github\GithubData.cs" />

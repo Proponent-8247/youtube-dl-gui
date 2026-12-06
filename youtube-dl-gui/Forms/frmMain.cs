@@ -43,6 +43,14 @@ public partial class frmMain : LocalizedForm {
 
         this.Shown += async (s, e) => {
             Log.Write("Startup finished.");
+            // The previous updater's Process.Start was not a health check.
+            // Only retire a matching owned recovery transaction after this
+            // actual main form successfully reaches its Shown event.
+            bool deleteBackup = General.DeleteBackupOnStartup;
+            bool confirmed = await Task.Run(() => UpdateTransactionRecovery.TryConfirmStartedApplication(
+                Program.FullProgramPath, deleteBackup));
+            if (!confirmed) Log.Write("An existing update recovery transaction or legacy backup was preserved for manual review.");
+            if (IsDisposed || Disposing) return;
             if (General.CheckForUpdatesOnLaunch) {
                 try {
                     switch (await Updater.CheckForUpdate(false)) {
@@ -175,14 +183,8 @@ public partial class frmMain : LocalizedForm {
                 Log.Write($"Failed to delete the updater during startup cleanup: {ex.Message}");
             }
         }
-        if (General.DeleteBackupOnStartup) {
-            try {
-                System.IO.File.Delete(Program.FullProgramPath + ".old");
-            }
-            catch (Exception ex) {
-                Log.Write($"Failed to delete the previous-version backup during startup cleanup: {ex.Message}");
-            }
-        }
+        // Backup cleanup is intentionally deferred until the actual
+        // startup confirmation in Shown; never delete a fixed .old by name.
     }
 
     private void frmMain_FormClosing(object sender, FormClosingEventArgs e) {

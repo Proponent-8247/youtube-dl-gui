@@ -273,6 +273,7 @@
     <Compile Include="Updater\GitID.cs" />
     <Compile Include="Updater\Updater.cs" />
     <Compile Include="Updater\ExecutableTrust.cs" />
+    <Compile Include="Updater\UpdateTransactionRecovery.cs" />
     <Compile Include="Arguments.cs" />
     <Compile Include="GlobalNamespaces.cs" />
     <Compile Include="GlobalSuppressions.cs" />

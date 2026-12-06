@@ -560,7 +560,50 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void UpdaterStartupRetiresOnlyMatchingOwnedBackup() {
+        Type form = LoadUpdaterAssembly().GetType("youtube_dl_gui_updater.frmUpdater", true);
+        Type recovery = T("youtube_dl_gui.UpdateTransactionRecovery");
+        foreach (bool deleteBackup in new[] { false, true }) {
+            string root = Path.Combine(Path.GetTempPath(), "update-startup-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try {
+                string live = Path.Combine(root, "youtube-dl-gui.exe"), backup = live + ".old";
+                string marker = live + ".update-state";
+                File.Copy(App.Location, live);
+                string oldHash = FileSha256(live);
+                File.Copy(live, backup);
+                Equal(false, Call(recovery, null, "TryConfirmStartedApplication", live, deleteBackup));
+                Equal(oldHash, FileSha256(backup)); // legacy .old is never removed
+                File.Delete(backup);
+                string staged = (string)Call(form, null, "CreateUpdateDestinationPath", live);
+                File.Copy(live, staged);
+                File.AppendAllText(staged, "new startup fixture", new UTF8Encoding(false));
+                string newHash = FileSha256(staged);
+                Call(form, null, "CreateReplacementReceipt", live, staged, newHash, CancellationToken.None);
+                Equal(false, Call(recovery, null, "TryConfirmStartedApplication", live, deleteBackup));
+                File.Move(live, backup);
+                File.Move(staged, live);
+                byte[] receipt = File.ReadAllBytes(marker);
+                File.AppendAllText(marker, "corrupt", new UTF8Encoding(false));
+                Equal(false, Call(recovery, null, "TryConfirmStartedApplication", live, deleteBackup));
+                Equal(oldHash, FileSha256(backup));
+                Equal(newHash, FileSha256(live));
+                File.WriteAllBytes(marker, receipt);
+                // The receipt and both executable hashes are now consistent.
+                Equal(true, Call(recovery, null, "TryConfirmStartedApplication", live, deleteBackup));
+                Equal(newHash, FileSha256(live));
+                Require(!File.Exists(marker) && !File.Exists(backup), "Fixed transaction names were not retired");
+                string[] retained = Directory.GetFiles(root, "youtube-dl-gui.exe.old.retained.*");
+                Equal(deleteBackup ? 0 : 1, retained.Length);
+                if (!deleteBackup) Equal(oldHash, FileSha256(retained.Single()));
+                Equal(true, Call(form, null, "TryRestoreInterruptedBackup", live));
+            }
+            finally { try { Directory.Delete(root, true); } catch { } }
+        }
+    }
+
     private static void RunV011Tests() {
+        Test("V011.UpdaterStartupRetiresOnlyMatchingOwnedBackup", UpdaterStartupRetiresOnlyMatchingOwnedBackup);
         foreach (string phase in new[] { "after-parent", "download", "hash", "receipt-created", "old-moved", "new-moved" }) {
             string captured = phase;
             Test("V011.ActualUpdaterCloseAtPhase." + captured, () => ActualUpdaterCloseAtPhase(captured));

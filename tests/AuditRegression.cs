@@ -51,6 +51,7 @@ internal static partial class AuditRegression {
         throw new Exception("Expected " + typeof(TException).Name);
     }
     private static void Test(string name, Action action) {
+        Console.WriteLine("RUN " + name);
         var watch = Stopwatch.StartNew();
         var result = new XElement("testcase", new XAttribute("name", name), new XAttribute("classname", "AuditRegression"));
         try { action(); Console.WriteLine("PASS " + name); }
@@ -112,6 +113,8 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 3 && args[0] == "--conversion-guard-child")
+            return RunExtendedConverterGuardChild(args[1], args[2]);
         if (args.Contains("--simulate") || args.Contains("-show_streams")) {
             string mode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
             string pidPath = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -10,24 +11,95 @@ internal static partial class AuditRegression {
 
     [DllImport("user32.dll", EntryPoint = "EnumChildWindows")]
     private static extern bool ConversionEnumChildren(IntPtr parent, O010EnumWindow callback, IntPtr data);
-    [DllImport("user32.dll", EntryPoint = "GetWindowTextW", CharSet = CharSet.Unicode)]
-    private static extern int ConversionWindowText(IntPtr window, StringBuilder text, int capacity);
+    [DllImport("user32.dll", EntryPoint = "EnumWindows")]
+    private static extern bool ConversionEnumWindows(O010EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
+    private static extern uint ConversionWindowProcess(IntPtr window, out uint process);
+    [DllImport("user32.dll", EntryPoint = "IsWindowVisible")]
+    private static extern bool ConversionWindowVisible(IntPtr window);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern bool ConversionPostMessage(IntPtr window, uint message, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr ConversionReadText(IntPtr window, uint message, IntPtr wp,
+        StringBuilder text, uint flags, uint timeout, out IntPtr result);
 
+    // The native modal is deliberately driven from a different process. A broken
+    // UI/message pump cannot hang the main regression harness or its other tests.
     private static void ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch() {
-        Type verification = T("youtube_dl_gui.Verification");
-        PropertyInfo ffmpeg = verification.GetProperty("FFmpegPath", All);
-        object previousPath = ffmpeg.GetValue(null, null);
-        string oldMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
-        string oldMarker = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
         string root = Path.Combine(Path.GetTempPath(), "conversion-guard-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        string marker = Path.Combine(root, "launched.txt");
+        Process child = null;
         try {
-            ffmpeg.SetValue(null, Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"), null);
+            child = Process.Start(new ProcessStartInfo(Self, "--conversion-guard-child " +
+                Escape(App.Location) + " " + Escape(root)) {
+                UseShellExecute = false, WorkingDirectory = root
+            });
+            Require(child != null, "Could not launch isolated conversion form probe");
+            var elapsed = Stopwatch.StartNew();
+            bool sawWarning = false;
+            string unexpected = null;
+            while (!child.HasExited && elapsed.ElapsedMilliseconds < 25000) {
+                ConversionEnumWindows((window, state) => {
+                    uint pid;
+                    ConversionWindowProcess(window, out pid);
+                    if (pid != (uint)child.Id || !ConversionWindowVisible(window)) return true;
+                    var name = new StringBuilder(256);
+                    O010GetClassName(window, name, name.Capacity);
+                    if (name.ToString() != "#32770") return true;
+                    var warning = new StringBuilder();
+                    ConversionEnumChildren(window, (control, unused) => {
+                        var body = new StringBuilder(4096);
+                        IntPtr result;
+                        if (ConversionReadText(control, 0x000D, new IntPtr(body.Capacity), body,
+                            0x0002, 200, out result) != IntPtr.Zero)
+                            warning.AppendLine(body.ToString());
+                        return true;
+                    }, IntPtr.Zero);
+                    if (warning.ToString().Contains("extraction is not implemented")) sawWarning = true;
+                    else unexpected = warning.ToString();
+                    // WM_COMMAND/IDOK, posted rather than synchronously sent.
+                    ConversionPostMessage(window, 0x0111, new IntPtr((int)DialogResult.OK),
+                        O010GetDlgItem(window, (int)DialogResult.OK));
+                    return true;
+                }, IntPtr.Zero);
+                child.WaitForExit(100);
+            }
+            string phase = File.Exists(Path.Combine(root, "phase.txt"))
+                ? File.ReadAllText(Path.Combine(root, "phase.txt")) : "<not started>";
+            string error = File.Exists(Path.Combine(root, "error.txt"))
+                ? File.ReadAllText(Path.Combine(root, "error.txt")) : "";
+            Require(child.HasExited, "Isolated converter probe timed out: " + phase);
+            Require(child.ExitCode == 0, "Converter probe failed at " + phase + ": " + error);
+            Require(sawWarning, "Actual conversion form warning was not observed");
+            Require(unexpected == null, "Unexpected modal dialog: " + unexpected);
+            Require(!File.Exists(Path.Combine(root, "negative-launch.txt")),
+                "Unsupported conversion launched the process fixture");
+            string arguments = File.ReadAllText(Path.Combine(root, "positive-launch.txt"));
+            Require(arguments.Contains("-map\n0:0") && !arguments.Contains("-map\n0:1"),
+                "Valid conversion launched with incorrect stream mapping: " + arguments);
+        }
+        finally {
+            StopHarnessProcess(child);
+            if (child != null) child.Dispose();
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static int RunExtendedConverterGuardChild(string application, string root) {
+        string phase = Path.Combine(root, "phase.txt");
+        try {
+            File.WriteAllText(phase, "initializing");
+            Environment.CurrentDirectory = root;
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                "[youtube-dl-gui]\r\nfirstTime=False\r\nCheckForUpdatesOnLaunch=False\r\nAutoUpdateYoutubeDl=False\r\n");
+            App = Assembly.LoadFrom(application);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Set(T("youtube_dl_gui.Verification"), null, "FFmpegPath",
+                Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"));
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "conversion-launch-probe");
-            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", marker);
-            using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter"))
-            using (Timer timer = new Timer { Interval = 50 }) {
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", Path.Combine(root, "negative-launch.txt"));
+            File.WriteAllText(phase, "creating form");
+            using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter")) {
                 string input = Path.Combine(root, "input.mkv"), output = Path.Combine(root, "output.mp4");
                 File.WriteAllText(input, "fixture");
                 object details = New("youtube_dl_gui.ExtendedConversionDetails", input);
@@ -47,51 +119,26 @@ internal static partial class AuditRegression {
                 ((Control)Field(form, "txtInput")).Text = input;
                 ((Control)Field(form, "txtOutput")).Text = output;
                 Set(type, details, "Arguments", "stale-command");
-                IntPtr handle = form.Handle;
-                bool sawWarning = false;
-                string warning = "";
-                uint thread = O010GetCurrentThreadId();
-                timer.Tick += (s, e) => O010EnumThreadWindows(thread, (window, state) => {
-                    StringBuilder name = new StringBuilder(256);
-                    O010GetClassName(window, name, name.Capacity);
-                    if (name.ToString() != "#32770") return true;
-                    IntPtr ok = O010GetDlgItem(window, (int)DialogResult.OK);
-                    if (ok == IntPtr.Zero) return true;
-                    sawWarning = true;
-                    ConversionEnumChildren(window, (child, unused) => {
-                        StringBuilder body = new StringBuilder(4096);
-                        ConversionWindowText(child, body, body.Capacity);
-                        warning += body.ToString() + "\n";
-                        return true;
-                    }, IntPtr.Zero);
-                    SendO010Button(ok, 0x00F5, IntPtr.Zero, IntPtr.Zero);
-                    return false;
-                }, IntPtr.Zero);
-                try {
-                    timer.Start();
-                    Call(form.GetType(), form, "btnConvert_Click", form, EventArgs.Empty);
-                }
-                finally { timer.Stop(); }
-                Require(sawWarning && warning.Contains("extraction is not implemented"),
-                    "Actual conversion form did not show the actionable unsupported-stream warning: " + warning);
-                Equal(null, Get(details, "Arguments"));
-                Require(!File.Exists(marker), "Unsupported conversion launched the process fixture");
-
-                // Positive control: the same actual click path with the stream
-                // deselected must launch and emit only the selected video map.
-                selection.Checked = false;
+                form.Show();
+                Application.DoEvents();
+                File.WriteAllText(phase, "negative click");
                 Call(form.GetType(), form, "btnConvert_Click", form, EventArgs.Empty);
-                PumpUntil(() => File.Exists(marker), 5000, "Valid conversion did not launch the fixture");
-                string arguments = File.ReadAllText(marker);
-                Require(arguments.Contains("-map\n0:0") && !arguments.Contains("-map\n0:1"),
-                    "Valid conversion launched with incorrect stream mapping: " + arguments);
+                Equal(null, Get(details, "Arguments"));
+                Require(!File.Exists(Path.Combine(root, "negative-launch.txt")),
+                    "Unsupported conversion launched the fixture");
+                selection.Checked = false;
+                string positive = Path.Combine(root, "positive-launch.txt");
+                Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", positive);
+                File.WriteAllText(phase, "positive click");
+                Call(form.GetType(), form, "btnConvert_Click", form, EventArgs.Empty);
+                PumpUntil(() => File.Exists(positive), 5000, "Valid conversion did not launch the fixture");
             }
+            File.WriteAllText(phase, "complete");
+            return 0;
         }
-        finally {
-            ffmpeg.SetValue(null, previousPath, null);
-            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", oldMode);
-            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", oldMarker);
-            try { Directory.Delete(root, true); } catch { }
+        catch (Exception ex) {
+            File.WriteAllText(Path.Combine(root, "error.txt"), ex.ToString());
+            return 1;
         }
     }
 

@@ -20,6 +20,8 @@ internal static partial class AuditRegression {
     [DllImport("user32.dll", EntryPoint = "EnumThreadWindows")] private static extern bool O010EnumThreadWindows(uint thread, O010EnumWindow callback, IntPtr data);
     [DllImport("kernel32.dll", EntryPoint = "GetCurrentThreadId")] private static extern uint O010GetCurrentThreadId();
     [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)] private static extern int O010GetClassName(IntPtr hwnd, StringBuilder text, int capacity);
+    [DllImport("user32.dll", EntryPoint = "EnumChildWindows")] private static extern bool O010EnumChildWindows(IntPtr parent, O010EnumWindow callback, IntPtr data);
+    [DllImport("user32.dll", EntryPoint = "GetWindowTextW", CharSet = CharSet.Unicode)] private static extern int O010GetWindowText(IntPtr hwnd, StringBuilder text, int capacity);
     [DllImport("user32.dll", EntryPoint = "GetDlgItem")] private static extern IntPtr O010GetDlgItem(IntPtr hwnd, int id);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendO010Button(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
 
@@ -35,6 +37,9 @@ internal static partial class AuditRegression {
         File.WriteAllText(file, "mismatched payload");
         bool sawDialog = false;
         bool ignoreExposed = false;
+        bool retryExposed = false, cancelExposed = false;
+        string displayedText = string.Empty;
+        string originalHash = FileSha256(file);
         Exception unexpected = null;
         uint thread = O010GetCurrentThreadId();
         using (Form form = (Form)Activator.CreateInstance(updaterType, true))
@@ -49,7 +54,16 @@ internal static partial class AuditRegression {
                 if (name.ToString() != "#32770") return true;
                 try {
                     sawDialog = true;
-                    ignoreExposed |= O010GetDlgItem(window, (int)DialogResult.Ignore) != IntPtr.Zero;
+                    ignoreExposed |= new[] { DialogResult.Ignore, DialogResult.Yes, DialogResult.No, DialogResult.OK, DialogResult.Abort }
+                        .Any(result => O010GetDlgItem(window, (int)result) != IntPtr.Zero);
+                    retryExposed |= O010GetDlgItem(window, (int)DialogResult.Retry) != IntPtr.Zero;
+                    cancelExposed |= O010GetDlgItem(window, (int)DialogResult.Cancel) != IntPtr.Zero;
+                    O010EnumChildWindows(window, (child, unused) => {
+                        StringBuilder caption = new StringBuilder(4096);
+                        O010GetWindowText(child, caption, caption.Capacity);
+                        displayedText += caption.ToString() + "\n";
+                        return true;
+                    }, IntPtr.Zero);
                     IntPtr terminal = O010GetDlgItem(window, (int)DialogResult.Cancel);
                     if (terminal == IntPtr.Zero) terminal = O010GetDlgItem(window, (int)DialogResult.Abort);
                     if (terminal != IntPtr.Zero) SendO010Button(terminal, 0x00F5, IntPtr.Zero, IntPtr.Zero);
@@ -67,7 +81,11 @@ internal static partial class AuditRegression {
                 if (unexpected != null) throw unexpected;
                 Require(sawDialog, "Updater hash mismatch did not present its recovery dialog");
                 Require(rejected, "Updater hash mismatch was not rejected after the terminal response");
-                Require(!ignoreExposed, "Updater hash mismatch still offers an Ignore override");
+                Require(!ignoreExposed && retryExposed && cancelExposed, "Updater must expose only Retry/Cancel on mismatch");
+                Require(displayedText.Contains("will not be installed") && displayedText.Contains("Select Retry") &&
+                    displayedText.Contains("Cancel to stop") && !displayedText.Contains("continue without"),
+                    "Hash mismatch dialog did not present accurate fail-closed guidance: " + displayedText);
+                Equal(originalHash, FileSha256(file));
             }
             finally { timer.Stop(); }
         }

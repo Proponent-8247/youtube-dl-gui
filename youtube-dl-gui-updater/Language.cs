@@ -53,7 +53,7 @@ public static class Language {
         public const string GenericOk = "OK";
         public const string GenericAbort = "Abort";
 
-        public const string dlgUpdaterUpdatedVersionHashNoMatch = "The hash calculated by the updater does not match the known hash of the update.\r\n\r\nExpected: {0}\r\n\r\nCalculated: {1}\r\n\r\nYou can continue without it matching, there are some instances where it may be different.";
+        public const string dlgUpdaterUpdatedVersionHashNoMatch = "The hash calculated by the updater does not match the known hash of the update.\r\n\r\nExpected: {0}\r\n\r\nCalculated: {1}\r\n\r\nThe mismatched executable will not be installed. Select Retry to download it again, or Cancel to stop the update.";
         public const string dlgUpdaterHashNotGiven = "The UpdateHash hasn't been set, so I can't calculate the hash to sanity-check that it's the one from release. Your mileage may vary.";
 
         public const string frmException = "An exception occured";
@@ -179,7 +179,9 @@ public static class Language {
                                     GenericAbort = ReadValue;
                                     continue;
 
-                                case nameof(dlgUpdaterUpdatedVersionHashNoMatch):
+                                // The old translation key could explicitly promise an unsafe bypass.
+                                // Only the revised wording key is accepted; older locales use safe English.
+                                case "dlgUpdaterUpdatedVersionHashMismatchRetryCancel":
                                     dlgUpdaterUpdatedVersionHashNoMatch = ValidateCompositeFormat(ReadValue, InternalEnglish.dlgUpdaterUpdatedVersionHashNoMatch, 2, nameof(dlgUpdaterUpdatedVersionHashNoMatch));
                                     continue;
                                 case nameof(dlgUpdaterHashNotGiven):

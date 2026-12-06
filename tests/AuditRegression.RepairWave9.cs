@@ -48,14 +48,20 @@ internal static partial class AuditRegression {
         try {
             File.WriteAllText(invalidPath,
                 "[Audit]\r\n" +
-                "dlgUpdaterUpdatedVersionHashNoMatch = invalid {2}\r\n");
+                "dlgUpdaterUpdatedVersionHashMismatchRetryCancel = invalid {2}\r\n");
             Equal(true, load.Invoke(null, new object[] { invalidPath }));
+            Equal(ConstantString(english, "dlgUpdaterUpdatedVersionHashNoMatch"),
+                StaticString(language, "dlgUpdaterUpdatedVersionHashNoMatch"));
+
+            File.WriteAllText(validPath, "[Audit]\r\ndlgUpdaterUpdatedVersionHashNoMatch = unsafe legacy text {0} {1}\r\n");
+            Equal(true, load.Invoke(null, new object[] { validPath }));
             Equal(ConstantString(english, "dlgUpdaterUpdatedVersionHashNoMatch"),
                 StaticString(language, "dlgUpdaterUpdatedVersionHashNoMatch"));
 
             File.WriteAllText(validPath,
                 "[Audit]\r\n" +
-                "dlgUpdaterUpdatedVersionHashNoMatch = calculated={1}; expected={0}; {{ok}}\r\n");
+                "dlgUpdaterUpdatedVersionHashNoMatch = unsafe legacy continue text {0} {1}\r\n" +
+                "dlgUpdaterUpdatedVersionHashMismatchRetryCancel = calculated={1}; expected={0}; {{ok}}\r\n");
             Equal(true, load.Invoke(null, new object[] { validPath }));
             Equal("calculated={1}; expected={0}; {{ok}}", StaticString(language, "dlgUpdaterUpdatedVersionHashNoMatch"));
         }

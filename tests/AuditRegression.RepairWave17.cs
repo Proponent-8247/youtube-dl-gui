@@ -65,13 +65,19 @@ internal static partial class AuditRegression {
         string destination = Path.Combine(Environment.CurrentDirectory, "provider-current-" + Guid.NewGuid().ToString("N") + ".exe");
         string staged = destination + ".staged";
         try {
-            File.WriteAllText(destination, "old-provider", Encoding.UTF8);
-            File.WriteAllText(staged, "new-provider", Encoding.UTF8);
+            File.Copy(Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"), destination);
+            string oldDigest = Wave16Sha256(destination);
+            File.Copy(destination, staged);
+            File.AppendAllText(staged, "new-provider", new UTF8Encoding(false));
+            string newDigest = Wave16Sha256(staged);
+            Require(oldDigest != newDigest, "Provider fixture did not change bytes");
             Equal(false, Call(updater, null, "CommitVerifiedExecutable", staged, destination, new string('0', 64)));
-            Equal("old-provider", File.ReadAllText(destination, Encoding.UTF8));
-            File.WriteAllText(staged, "new-provider", Encoding.UTF8);
-            Equal(true, Call(updater, null, "CommitVerifiedExecutable", staged, destination, Wave16Sha256(staged)));
-            Equal("new-provider", File.ReadAllText(destination, Encoding.UTF8));
+            Equal(oldDigest, Wave16Sha256(destination));
+            File.Copy(destination, staged, true);
+            File.AppendAllText(staged, "new-provider", new UTF8Encoding(false));
+            Equal(newDigest, Wave16Sha256(staged));
+            Equal(true, Call(updater, null, "CommitVerifiedExecutable", staged, destination, newDigest));
+            Equal(newDigest, Wave16Sha256(destination));
         }
         finally { try { File.Delete(staged); } catch { } try { File.Delete(destination); } catch { } }
     }

@@ -49,11 +49,13 @@ internal static partial class AuditRegression {
     private static void DownloadedExecutableRequiresHashAndValidAvailableSignature() {
         Type updater = T("youtube_dl_gui.Updater");
         string unsigned = Path.Combine(Environment.CurrentDirectory, "p003-unsigned-" + Guid.NewGuid().ToString("N") + ".exe");
-        File.WriteAllText(unsigned, "unsigned hash-only fixture", Encoding.UTF8);
+        File.Copy(Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"), unsigned);
         try {
             string unsignedHash = Wave16Sha256(unsigned);
             Equal(true, Call(updater, null, "VerifyDownloadedExecutable", unsigned, unsignedHash));
             Equal(false, Call(updater, null, "VerifyDownloadedExecutable", unsigned, new string('0', 64)));
+            File.WriteAllText(unsigned, "not a PE executable", Encoding.UTF8);
+            Equal(false, Call(updater, null, "VerifyDownloadedExecutable", unsigned, Wave16Sha256(unsigned)));
         }
         finally { try { File.Delete(unsigned); } catch { } }
 

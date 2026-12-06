@@ -21,9 +21,11 @@ internal static partial class AuditRegression {
 
         string unsigned = Path.Combine(Path.GetTempPath(), "audit-unsigned-" + Guid.NewGuid().ToString("N") + ".exe");
         try {
-            File.WriteAllText(unsigned, "UNSIGNED-FIXTURE", new UTF8Encoding(false));
+            File.Copy(Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"), unsigned);
             Equal("Unsigned", Call(verifier, null, "GetStatus", unsigned).ToString());
             Equal("Invalid", Call(verifier, null, "GetStatus", unsigned + ".missing").ToString());
+            File.WriteAllText(unsigned, "NOT-A-PE-FIXTURE", new UTF8Encoding(false));
+            Equal("Invalid", Call(verifier, null, "GetStatus", unsigned).ToString());
             string systemExecutable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
             Require(File.Exists(systemExecutable), "Windows signed-executable fixture is unavailable");
             // With unavailable CRL/OCSP transport a signed binary must fail closed

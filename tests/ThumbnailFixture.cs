@@ -23,6 +23,13 @@ internal static class ThumbnailFixture {
             return 0;
         }
         string pid = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
+        if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "conversion-launch-probe") {
+            if (string.IsNullOrEmpty(pid)) return 2;
+            string temporary = pid + ".tmp";
+            File.WriteAllText(temporary, string.Join("\n", args));
+            File.Move(temporary, pid);
+            return 0;
+        }
         if (Array.IndexOf(args, "--simulate") >= 0 && Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "flood") {
             File.WriteAllText(pid, Process.GetCurrentProcess().Id.ToString());
             Thread errors = new Thread(() => {

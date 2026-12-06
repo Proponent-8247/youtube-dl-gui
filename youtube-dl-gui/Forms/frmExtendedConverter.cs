@@ -7,8 +7,15 @@ using System.Text;
 using System.Windows.Forms;
 public partial class frmExtendedConverter : LocalizedForm {
     private ExtendedConversionDetails? SelectedConversion;
+    private readonly Action<string> ReportConversionError;
 
-    public frmExtendedConverter() {
+    public frmExtendedConverter() : this(message => Log.MessageBox(message, MessageBoxButtons.OK, MessageBoxIcon.Warning)) { }
+
+    // Keep the presentation boundary separate from conversion decisions.
+    // The normal constructor always displays the native warning; tests can
+    // exercise the identical button handler without a desktop-dependent modal.
+    internal frmExtendedConverter(Action<string> reportConversionError) {
+        ReportConversionError = reportConversionError ?? throw new ArgumentNullException(nameof(reportConversionError));
         InitializeComponent();
 
         cbVideoPreset.SelectedIndex = 5;
@@ -294,8 +301,8 @@ public partial class frmExtendedConverter : LocalizedForm {
         SaveMediaOptions();
         SelectedConversion.OutputFilePath = txtOutput.Text;
         if (!SelectedConversion.GenerateArguments()) {
-            Log.MessageBox(SelectedConversion.ArgumentGenerationError
-                ?? "Could not generate conversion arguments.", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ReportConversionError(SelectedConversion.ArgumentGenerationError
+                ?? "Could not generate conversion arguments.");
             return;
         }
 

@@ -35,7 +35,16 @@ internal partial class frmUpdater : Form {
         string PathValue = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT");
         if (string.IsNullOrWhiteSpace(PathValue)) return;
         try { File.AppendAllText(PathValue, Value + Environment.NewLine); }
-        catch (IOException) { }
+        catch (IOException) {
+            // Antivirus or concurrent readers may transiently lock the
+            // evidence file. Retry only the DEBUG diagnostic, not the update.
+            for (int retry = 0; retry < 5; retry++) {
+                Thread.Sleep(10);
+                try { File.AppendAllText(PathValue, Value + Environment.NewLine); return; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { return; }
+            }
+        }
         catch (UnauthorizedAccessException) { }
     }
 
@@ -124,6 +133,9 @@ internal partial class frmUpdater : Form {
             CloseWhenFinished = true;
             e.Cancel = true;
         }
+#if DEBUG
+        if (AuditIpcMode) AuditWrite($"close-requested={e.CloseReason};deferred={e.Cancel};workflow={UpdateWorkflow?.Status}");
+#endif
         base.OnFormClosing(e);
     }
 
@@ -219,8 +231,12 @@ internal partial class frmUpdater : Form {
 
     private async void frmUpdater_Shown(object sender, EventArgs e) {
         if (UpdateWorkflow is not null) return;
-        UpdateWorkflow = RunUpdateSafelyAsync();
-        await UpdateWorkflow;
+        // Publish the lifetime gate before entering any synchronous work.
+        // Native control calls can pump messages before the first await.
+        var completion = new TaskCompletionSource<bool>();
+        UpdateWorkflow = completion.Task;
+        try { await RunUpdateSafelyAsync(); }
+        finally { completion.TrySetResult(true); }
         if (CloseWhenFinished && !IsDisposed && !Disposing) {
             CloseWhenFinished = false;
             Close();
@@ -328,6 +344,7 @@ internal partial class frmUpdater : Form {
 
         // Whethre the old and new version have been moved.
         bool MovedOldVersion = false, MovedNewVersion = false;
+        var downloadClient = Program.DownloadClient;
 
         try {
             Cancellation.ThrowIfCancellationRequested();
@@ -335,8 +352,9 @@ internal partial class frmUpdater : Form {
             // sole surviving copy or rejected an ambiguous pre-existing sidecar.
 
             // Add the events.
-            Program.DownloadClient.ProgressChanged += DownloadProgressChanged;
-            Program.DownloadClient.DownloadComplete += DownloadCompleted;
+            if (downloadClient is null) throw new InvalidOperationException("Updater download client is unavailable.");
+            downloadClient.ProgressChanged += DownloadProgressChanged;
+            downloadClient.DownloadComplete += DownloadCompleted;
 
             // Download the update.
 #if DEBUG
@@ -492,8 +510,10 @@ internal partial class frmUpdater : Form {
         finally {
             // The shared client can still have posted progress notifications.
             // Detach on every outcome, including pre-replacement refusal.
-            Program.DownloadClient.ProgressChanged -= DownloadProgressChanged;
-            Program.DownloadClient.DownloadComplete -= DownloadCompleted;
+            if (downloadClient is not null) {
+                downloadClient.ProgressChanged -= DownloadProgressChanged;
+                downloadClient.DownloadComplete -= DownloadCompleted;
+            }
         }
     }
     private async Task GetVersionFromGithub() {
@@ -595,6 +615,10 @@ internal partial class frmUpdater : Form {
 
             // zzz
             catch (Exception ex) {
+                // Disposing a response on cancellation may surface an IO or
+                // transport exception instead of OperationCanceledException.
+                // Preserve the user cancellation before unwrapping it.
+                Program.CancelToken.Token.ThrowIfCancellationRequested();
                 while (ex.InnerException is not null)
                     ex = ex.InnerException;
 

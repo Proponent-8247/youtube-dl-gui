@@ -9,22 +9,9 @@ using System.Windows.Forms;
 
 internal static partial class AuditRegression {
 
-    [DllImport("user32.dll", EntryPoint = "EnumChildWindows")]
-    private static extern bool ConversionEnumChildren(IntPtr parent, O010EnumWindow callback, IntPtr data);
-    [DllImport("user32.dll", EntryPoint = "EnumWindows")]
-    private static extern bool ConversionEnumWindows(O010EnumWindow callback, IntPtr data);
-    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")]
-    private static extern uint ConversionWindowProcess(IntPtr window, out uint process);
-    [DllImport("user32.dll", EntryPoint = "IsWindowVisible")]
-    private static extern bool ConversionWindowVisible(IntPtr window);
-    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
-    private static extern bool ConversionPostMessage(IntPtr window, uint message, IntPtr wp, IntPtr lp);
-    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
-    private static extern IntPtr ConversionReadText(IntPtr window, uint message, IntPtr wp,
-        StringBuilder text, uint flags, uint timeout, out IntPtr result);
-
-    // The native modal is deliberately driven from a different process. A broken
-    // UI/message pump cannot hang the main regression harness or its other tests.
+    // Execute the actual compiled button handler in a bounded child.
+    // Observe the actionable warning at the form's presentation boundary,
+    // not by driving a native modal on a noninteractive CI desktop.
     private static void ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch() {
         string root = Path.Combine(Path.GetTempPath(), "conversion-guard-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -35,43 +22,16 @@ internal static partial class AuditRegression {
                 UseShellExecute = false, WorkingDirectory = root
             });
             Require(child != null, "Could not launch isolated conversion form probe");
-            var elapsed = Stopwatch.StartNew();
-            bool sawWarning = false;
-            string unexpected = null;
-            while (!child.HasExited && elapsed.ElapsedMilliseconds < 25000) {
-                ConversionEnumWindows((window, state) => {
-                    uint pid;
-                    ConversionWindowProcess(window, out pid);
-                    if (pid != (uint)child.Id || !ConversionWindowVisible(window)) return true;
-                    var name = new StringBuilder(256);
-                    O010GetClassName(window, name, name.Capacity);
-                    if (name.ToString() != "#32770") return true;
-                    var warning = new StringBuilder();
-                    ConversionEnumChildren(window, (control, unused) => {
-                        var body = new StringBuilder(4096);
-                        IntPtr result;
-                        if (ConversionReadText(control, 0x000D, new IntPtr(body.Capacity), body,
-                            0x0002, 200, out result) != IntPtr.Zero)
-                            warning.AppendLine(body.ToString());
-                        return true;
-                    }, IntPtr.Zero);
-                    if (warning.ToString().Contains("extraction is not implemented")) sawWarning = true;
-                    else unexpected = warning.ToString();
-                    // WM_COMMAND/IDOK, posted rather than synchronously sent.
-                    ConversionPostMessage(window, 0x0111, new IntPtr((int)DialogResult.OK),
-                        O010GetDlgItem(window, (int)DialogResult.OK));
-                    return true;
-                }, IntPtr.Zero);
-                child.WaitForExit(100);
-            }
+            bool completed = child.WaitForExit(25000);
             string phase = File.Exists(Path.Combine(root, "phase.txt"))
                 ? File.ReadAllText(Path.Combine(root, "phase.txt")) : "<not started>";
             string error = File.Exists(Path.Combine(root, "error.txt"))
                 ? File.ReadAllText(Path.Combine(root, "error.txt")) : "";
-            Require(child.HasExited, "Isolated converter probe timed out: " + phase);
+            Require(completed, "Isolated converter probe timed out: " + phase);
             Require(child.ExitCode == 0, "Converter probe failed at " + phase + ": " + error);
-            Require(sawWarning, "Actual conversion form warning was not observed");
-            Require(unexpected == null, "Unexpected modal dialog: " + unexpected);
+            string warning = File.ReadAllText(Path.Combine(root, "warning.txt"));
+            Require(warning.Contains("extraction is not implemented"),
+                "Actual conversion form did not report the actionable warning: " + warning);
             Require(!File.Exists(Path.Combine(root, "negative-launch.txt")),
                 "Unsupported conversion launched the process fixture");
             string arguments = File.ReadAllText(Path.Combine(root, "positive-launch.txt"));
@@ -99,7 +59,8 @@ internal static partial class AuditRegression {
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "conversion-launch-probe");
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", Path.Combine(root, "negative-launch.txt"));
             File.WriteAllText(phase, "creating form");
-            using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter")) {
+            Action<string> warning = message => File.AppendAllText(Path.Combine(root, "warning.txt"), message + Environment.NewLine);
+            using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter", warning)) {
                 string input = Path.Combine(root, "input.mkv"), output = Path.Combine(root, "output.mp4");
                 File.WriteAllText(input, "fixture");
                 object details = New("youtube_dl_gui.ExtendedConversionDetails", input);
@@ -126,12 +87,15 @@ internal static partial class AuditRegression {
                 Equal(null, Get(details, "Arguments"));
                 Require(!File.Exists(Path.Combine(root, "negative-launch.txt")),
                     "Unsupported conversion launched the fixture");
+                string reported = File.ReadAllText(Path.Combine(root, "warning.txt"));
+                Require(reported.Contains("extraction is not implemented"), "Unexpected negative warning: " + reported);
                 selection.Checked = false;
                 string positive = Path.Combine(root, "positive-launch.txt");
                 Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", positive);
                 File.WriteAllText(phase, "positive click");
                 Call(form.GetType(), form, "btnConvert_Click", form, EventArgs.Empty);
                 PumpUntil(() => File.Exists(positive), 5000, "Valid conversion did not launch the fixture");
+                Equal(reported, File.ReadAllText(Path.Combine(root, "warning.txt")));
             }
             File.WriteAllText(phase, "complete");
             return 0;

@@ -484,10 +484,9 @@ internal static class DownloadHistory {
             }
         }
 
-        internal string? Match(string mediaPath) {
+        private IEnumerable<Candidate> MatchingCandidates(string mediaPath) {
             string fileName = Path.GetFileName(mediaPath);
             Node node = root;
-            string? match = null;
             HashSet<string> evaluated = new(StringComparer.Ordinal);
 
             foreach (char character in fileName) {
@@ -499,11 +498,22 @@ internal static class DownloadHistory {
                 else node = root;
 
                 foreach (Candidate candidate in node.Outputs) {
-                    if (!evaluated.Add(candidate.Value) || !DownloadHistory.FileNameMatchesSourceId(mediaPath, candidate.Value)) continue;
-                    foreach (string entry in candidate.Entries) {
-                        if (match is not null && !string.Equals(match, entry, StringComparison.Ordinal)) return null;
-                        match = entry;
-                    }
+                    if (evaluated.Add(candidate.Value)) yield return candidate;
+                }
+            }
+        }
+
+        internal bool HasCanonicalStem(string mediaPath) =>
+            MatchingCandidates(mediaPath).Any(candidate =>
+                DownloadHistory.IsCanonicalRecoveryStem(mediaPath, candidate.Value));
+
+        internal string? Match(string mediaPath) {
+            string? match = null;
+            foreach (Candidate candidate in MatchingCandidates(mediaPath)) {
+                if (!DownloadHistory.FileNameMatchesSourceId(mediaPath, candidate.Value)) continue;
+                foreach (string entry in candidate.Entries) {
+                    if (match is not null && !string.Equals(match, entry, StringComparison.Ordinal)) return null;
+                    match = entry;
                 }
             }
             return match;
@@ -2229,12 +2239,18 @@ internal static class DownloadHistory {
                     if (IsPlaylistThumbnailSidecar(media) || IsIndexedThumbnailSidecar(media)) continue;
                     string? entry = TryRecoverFromInfoJson(media, out _, out _, out HashSet<string>? thumbnailExtensions);
                     bool fromMetadata = entry is not null;
-                    if (entry is null) entry = filenameMatcher.Match(media);
-                    // A yt-dlp FFmpeg working file is not completed media.
-                    // Ignore only a proven owner-backed transient; never add
-                    // its owner's identity to the recovered set from this file.
-                    if (entry is null && analysis.RecoverMissingEntries &&
-                        IsOwnedPostprocessWorkingMedia(media)) continue;
+                    if (entry is null) {
+                        string? filenameEntry = filenameMatcher.Match(media);
+                        // A known ledger ID may match the broad extension
+                        // wildcard even when this is an owner's working file.
+                        // Classify it before accepting that filename match, but
+                        // never hide a different or canonically named identity.
+                        string? workingOwner = TryGetOwnedPostprocessWorkingIdentity(media);
+                        if (workingOwner is not null &&
+                            (filenameEntry is null || string.Equals(filenameEntry, workingOwner, StringComparison.Ordinal)) &&
+                            !filenameMatcher.HasCanonicalStem(media)) continue;
+                        entry = filenameEntry;
+                    }
                     if (entry is null && analysis.RecoverMissingEntries) {
                         entry = TryRecoverRetainedFormatComponent(media) ??
                             TryRecoverRetainedPostprocessOriginal(media);
@@ -2581,28 +2597,28 @@ internal static class DownloadHistory {
         return false;
     }
 
-    private static bool IsOwnedPostprocessWorkingMedia(string mediaPath) {
+    private static string? TryGetOwnedPostprocessWorkingIdentity(string mediaPath) {
         string directory = Path.GetDirectoryName(mediaPath) ?? string.Empty;
         string stem = Path.GetFileNameWithoutExtension(mediaPath);
         string extension = Path.GetExtension(mediaPath);
         // An adjacent sidecar belongs to the candidate, even when malformed.
         // Never hide it based on the existence of another family's sidecar.
-        if (File.Exists(Path.Combine(directory, stem + ".info.json"))) return false;
+        if (File.Exists(Path.Combine(directory, stem + ".info.json"))) return null;
         foreach (string marker in new[] { ".keyframes.temp", ".temp" }) {
             if (!stem.EndsWith(marker, StringComparison.Ordinal) || stem.Length <= marker.Length) continue;
             string ownerStem = stem.Substring(0, stem.Length - marker.Length);
             string ownerMedia = Path.Combine(directory, ownerStem + extension);
             string? entry = TryRecoverFromInfoJson(ownerMedia, out string? sourceId, out string? infoPath, out _);
             if (entry is null || sourceId.IsNullEmptyWhitespace() || infoPath.IsNullEmptyWhitespace()) continue;
-            if ((File.GetAttributes(infoPath!) & FileAttributes.ReparsePoint) != 0) return false;
+            if ((File.GetAttributes(infoPath!) & FileAttributes.ReparsePoint) != 0) return null;
             // The owner metadata proves membership only, not success. A
             // missing canonical owner is allowed, but the transient never
             // invents completion. If this name is itself canonical under
             // any protected schema, leave it to normal fail-closed recovery.
             if (IsCanonicalRecoveryStem(ownerMedia, sourceId!) &&
-                !IsCanonicalRecoveryStem(mediaPath, sourceId!)) return true;
+                !IsCanonicalRecoveryStem(mediaPath, sourceId!)) return entry;
         }
-        return false;
+        return null;
     }
 
     private static string? TryRecoverRetainedPostprocessOriginal(string mediaPath) {

@@ -2294,6 +2294,43 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void DownloadHistoryWorkingResidueDoesNotInflateKnownLedgerInventory() {
+        const string id = "9qFjkwAElDs";
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            string owner = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Parent-" + id + ".mp4", "Youtube", id);
+            string temp = DownloadHistoryWriteMedia(fixture.Root, "Parent-" + id + ".temp.mp4");
+            string keyframes = DownloadHistoryWriteMedia(fixture.Root, "Parent-" + id + ".keyframes.temp.mp4");
+            string[] paths = { owner, Path.ChangeExtension(owner, ".info.json"), temp, keyframes };
+            string[] before = paths.Select(FileSha256).ToArray();
+            File.WriteAllText(fixture.Archive, "youtube " + id + "\r\n", new UTF8Encoding(false));
+            object checkedLibrary = Call(fixture.History, null, "AnalyzeLibrary", string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(checkedLibrary));
+            Equal(1, Get(checkedLibrary, "CompletedMedia"));
+            Equal(1, Get(checkedLibrary, "IdentifiedMedia"));
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(rebuilt));
+            Equal(1, Get(rebuilt, "CompletedMedia"));
+            Equal(1, Get(rebuilt, "ArchiveEntries"));
+            for (int i = 0; i < paths.Length; i++) Equal(before[i], FileSha256(paths[i]));
+        }
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            DownloadHistoryWriteMediaWithInfo(fixture.Root, "Parent-" + id + ".mp4", "Youtube", id);
+            string candidate = DownloadHistoryWriteMedia(fixture.Root, "Parent-" + id + ".temp.mp4");
+            // The exact same stem can be a different extractor's canonical
+            // source ID. An ambiguous known identity must not be hidden.
+            File.WriteAllText(fixture.Archive, "youtube " + id + "\r\ngeneric " + id + ".temp\r\n", new UTF8Encoding(false));
+            string hash = FileSha256(candidate);
+            Type matcher = fixture.History.GetNestedType("FileNameIdentityMatcher", All);
+            object match = Activator.CreateInstance(matcher, All, null,
+                new object[] { new[] { "youtube " + id, "generic " + id + ".temp" } }, null);
+            Equal(true, Call(matcher, match, "HasCanonicalStem", candidate));
+            object rebuilt = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal(2, Get(rebuilt, "CompletedMedia"));
+            Require(DownloadHistoryArchiveLines(fixture.Archive).Contains("generic " + id + ".temp"), "Distinct known archive identity was dropped");
+            Equal(hash, FileSha256(candidate));
+        }
+    }
+
     private static void DownloadHistoryRebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss() {
         const string id = "9qFjkwAElDs";
 
@@ -4302,6 +4339,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.RebuildsDerivedMediaAfterTotalArchiveLoss", DownloadHistoryRebuildsDerivedMediaAfterTotalArchiveLoss);
         Test("RESOURCE.DownloadHistoryBoundsAllInfoJsonRecoveryPaths", DownloadHistoryBoundsAllInfoJsonRecoveryPaths);
         Test("DOWNLOAD_HISTORY.IgnoresOnlyOwnedPostprocessWorkingMedia", DownloadHistoryIgnoresOnlyOwnedPostprocessWorkingMedia);
+        Test("DOWNLOAD_HISTORY.WorkingResidueDoesNotInflateKnownLedgerInventory", DownloadHistoryWorkingResidueDoesNotInflateKnownLedgerInventory);
         Test("DOWNLOAD_HISTORY.RebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss", DownloadHistoryRebuildsRetainedPostprocessOriginalsAfterTotalArchiveLoss);
         Test("DOWNLOAD_HISTORY.ValidatesRetainedFormatComponents", DownloadHistoryValidatesRetainedFormatComponents);
         Test("DOWNLOAD_HISTORY.DisambiguatesCleanMergedFormatIds", DownloadHistoryDisambiguatesCleanMergedFormatIds);

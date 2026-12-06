@@ -275,7 +275,10 @@ internal static class DownloadHistory {
             }
             // The emitted directory is the exact absolute directory we checked,
             // not a second environment expansion or lexical alias at launch.
-            safeTemplate = EscapeYtDlpLiteralPathForArgument(directory.TrimEnd('\\', '/')) + "\\" + template.Substring(separator + 1);
+            string safeDirectory = EscapeYtDlpLiteralPathForArgument(directory.TrimEnd('\\', '/')) + "\\";
+            if (!PathEquals(ResolveActiveDownloadRoot(safeDirectory), directory))
+                throw new InvalidOperationException("The protected output directory cannot be emitted without ambiguous template expansion.");
+            safeTemplate = safeDirectory + template.Substring(separator + 1);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
@@ -1301,7 +1304,13 @@ internal static class DownloadHistory {
                 }
             }
 
-            string preparedRoot = GetLibraryRoot();
+            string preparedRoot;
+            try { preparedRoot = GetLibraryRoot(); }
+            catch (Exception ex) when (ex is ArgumentException or IOException or InvalidOperationException or
+                UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException) {
+                error = "Download History cannot safely resolve the active download path: " + ex.Message;
+                return false;
+            }
             if (!TryValidateOutputTemplate(preparedRoot,
                 EscapeYtDlpLiteralPathForArgument(preparedRoot.TrimEnd('\\', '/')) + "\\" + fileNameSchema,
                 out string preparedOutputDirectory, out _, out error)) return false;

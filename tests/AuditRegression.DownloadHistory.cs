@@ -408,7 +408,8 @@ internal static partial class AuditRegression {
                 "$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "%YTDL_GUI_SCHEMA_ROOT%\\%(id)s.%(ext)s",
-                "$YTDL_GUI_SCHEMA_ROOT-%(id)s.%(ext)s"
+                "$YTDL_GUI_SCHEMA_ROOT-%(id)s.%(ext)s",
+                "$$$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s"
             }) {
                 Equal(false, DownloadHistoryArguments(fixture.History, schema, null, out arguments, out error, out execution));
                 Require(error.IndexOf("parent", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -421,7 +422,6 @@ internal static partial class AuditRegression {
 
             foreach (string schema in new[] {
                 "creator\\series\\%(id)s.%(ext)s",
-                "$$$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "%%YTDL_GUI_SCHEMA_ROOT%\\%(id)s.%(ext)s"
             }) {
                 Require(DownloadHistoryArguments(fixture.History, schema, null, out arguments, out error, out execution),
@@ -1717,6 +1717,27 @@ internal static partial class AuditRegression {
                     Directory.Delete(link);
                 Directory.Delete(target, true);
             }
+        }
+    }
+
+    private static void DownloadHistoryPermitsExplicitRootJunction() {
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            string alias = Path.Combine(Environment.CurrentDirectory, "selected-root-" + Guid.NewGuid().ToString("N"));
+            DownloadHistoryCreateDirectoryJunction(alias, fixture.Root);
+            try {
+                Set(fixture.Downloads, null, "downloadPath", alias);
+                DownloadHistoryEnable(fixture, string.Empty);
+                string arguments, error;
+                object execution;
+                Require(DownloadHistoryArguments(fixture.History, "creator\\%(id)s.%(ext)s", null,
+                    out arguments, out error, out execution), error);
+                using (IDisposable lease = (IDisposable)Call(execution.GetType(), execution, "AcquireValidatedLease")) {
+                    string path = Path.Combine(alias, "creator", "video.mp4");
+                    File.WriteAllText(path, "fixture");
+                    Equal("fixture", File.ReadAllText(Path.Combine(fixture.Root, "creator", "video.mp4")));
+                }
+            }
+            finally { Directory.Delete(alias); }
         }
     }
 
@@ -4193,6 +4214,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.UnderstandsIdPlacementFromSchema", DownloadHistoryUnderstandsIdPlacementFromSchema);
         Test("DOWNLOAD_HISTORY.RejectsReparsePointTraversal", DownloadHistoryRejectsReparsePointTraversal);
         Test("DOWNLOAD_HISTORY.PinsProtectedOutputDirectories", DownloadHistoryPinsProtectedOutputDirectories);
+        Test("DOWNLOAD_HISTORY.PermitsExplicitRootJunction", DownloadHistoryPermitsExplicitRootJunction);
         Test("DOWNLOAD_HISTORY.RejectsReparseArchiveAndCompanions", DownloadHistoryRejectsReparseArchiveAndCompanions);
         Test("DOWNLOAD_HISTORY.HardLinksCannotOwnProtectedState", DownloadHistoryHardLinksCannotOwnProtectedState);
         Test("DOWNLOAD_HISTORY.CookieAliasesUsePhysicalIdentity", DownloadHistoryCookieAliasesUsePhysicalIdentity);

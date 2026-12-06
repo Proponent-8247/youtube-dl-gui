@@ -403,6 +403,8 @@ internal static partial class AuditRegression {
                 "%(uploader)s\\%(id)s.%(ext)s",
                 ".%(uploader)s\\%(id)s.%(ext)s",
                 "..%(uploader)s\\%(id)s.%(ext)s",
+                "creator-%(uploader)s\\%(id)s.%(ext)s",
+                "...%(uploader)s\\%(id)s.%(ext)s",
                 "$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "%YTDL_GUI_SCHEMA_ROOT%\\%(id)s.%(ext)s",
@@ -419,8 +421,6 @@ internal static partial class AuditRegression {
 
             foreach (string schema in new[] {
                 "creator\\series\\%(id)s.%(ext)s",
-                "creator-%(uploader)s\\%(id)s.%(ext)s",
-                "...%(uploader)s\\%(id)s.%(ext)s",
                 "$$$YTDL_GUI_SCHEMA_ROOT\\%(id)s.%(ext)s",
                 "%%YTDL_GUI_SCHEMA_ROOT%\\%(id)s.%(ext)s"
             }) {
@@ -1644,6 +1644,81 @@ internal static partial class AuditRegression {
         }
     }
 
+
+    private static void DownloadHistoryCreateDirectoryJunction(string link, string target) {
+        System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo {
+            FileName = "cmd.exe", Arguments = "/d /c mklink /J \\"" + link + "\\" \\"" + target + "\\"",
+            UseShellExecute = false, CreateNoWindow = true
+        };
+        using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(psi)) {
+            Require(WaitForHarnessChild(process, 10000), "Output junction fixture timed out");
+            Equal(0, process.ExitCode);
+        }
+    }
+
+    private static void DownloadHistoryPinsProtectedOutputDirectories() {
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            DownloadHistoryEnable(fixture, string.Empty);
+            string target = Path.Combine(Environment.CurrentDirectory, "outside-output-" + Guid.NewGuid().ToString("N"));
+            string link = Path.Combine(fixture.Root, "creator");
+            Directory.CreateDirectory(target);
+            try {
+                string arguments, error;
+                object execution;
+                DownloadHistoryCreateDirectoryJunction(link, target);
+                Equal(false, DownloadHistoryArguments(fixture.History, "creator\\%(id)s.%(ext)s", null,
+                    out arguments, out error, out execution));
+                Require(error.IndexOf("reparse", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "Protected schema junction did not fail clearly: " + error);
+                Equal(null, execution);
+                Directory.Delete(link);
+
+                Require(DownloadHistoryArguments(fixture.History, "creator\\series\\%(id)s.%(ext)s", null,
+                    out arguments, out error, out execution), error);
+                DownloadHistoryCreateDirectoryJunction(link, target);
+                Throws<InvalidOperationException>(() => Call(execution.GetType(), execution, "AcquireValidatedLease"));
+                Require(!Directory.Exists(Path.Combine(target, "series")), "Late junction caused writes outside the library");
+                Directory.Delete(link);
+
+                Require(DownloadHistoryArguments(fixture.History, "%(id)s.%(ext)s", null,
+                    out arguments, out error, out execution), error);
+                // The actual generated template includes the application's
+                // additional output folders, not only the user's schema.
+                string batch = Path.Combine(fixture.Root, "# Batch Downloads #");
+                DownloadHistoryCreateDirectoryJunction(batch, target);
+                try {
+                    object[] binding = { Path.Combine(batch, "Video", "%(id)s.%(ext)s"), null, null };
+                    Equal(false, Call(execution.GetType(), execution, "TryBindOutputTemplate", binding));
+                    Require(((string)binding[2]).IndexOf("reparse", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "App-generated batch folder junction was not refused");
+                }
+                finally { Directory.Delete(batch); }
+
+                Require(DownloadHistoryArguments(fixture.History, "creator\\series\\%(id)s.%(ext)s", null,
+                    out arguments, out error, out execution), error);
+                using (IDisposable lease = (IDisposable)Call(execution.GetType(), execution, "AcquireValidatedLease")) {
+                    string folder = Path.Combine(link, "series");
+                    Require(Directory.Exists(folder), "Static output chain was not prepared");
+                    string media = Path.Combine(folder, "test.mp4");
+                    File.WriteAllText(media, "fixture");
+                    Equal("fixture", File.ReadAllText(media));
+                    bool blocked = false;
+                    try { Directory.Move(link, link + "-moved"); }
+                    catch (IOException) { blocked = true; }
+                    catch (UnauthorizedAccessException) { blocked = true; }
+                    Require(blocked, "Provider-lifetime output guard allowed a descendant rename");
+                }
+                Directory.Move(link, link + "-moved");
+                Directory.Move(link + "-moved", link);
+                Require(!Directory.EnumerateFileSystemEntries(target).Any(), "Protected fixture wrote outside the library");
+            }
+            finally {
+                if (Directory.Exists(link) && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0)
+                    Directory.Delete(link);
+                Directory.Delete(target, true);
+            }
+        }
+    }
 
     private static void DownloadHistoryCreateFileSymlink(string link, string target) {
         System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo {
@@ -4117,6 +4192,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.PreservesDelimiterBearingSchemas", DownloadHistoryPreservesDelimiterBearingSchemas);
         Test("DOWNLOAD_HISTORY.UnderstandsIdPlacementFromSchema", DownloadHistoryUnderstandsIdPlacementFromSchema);
         Test("DOWNLOAD_HISTORY.RejectsReparsePointTraversal", DownloadHistoryRejectsReparsePointTraversal);
+        Test("DOWNLOAD_HISTORY.PinsProtectedOutputDirectories", DownloadHistoryPinsProtectedOutputDirectories);
         Test("DOWNLOAD_HISTORY.RejectsReparseArchiveAndCompanions", DownloadHistoryRejectsReparseArchiveAndCompanions);
         Test("DOWNLOAD_HISTORY.HardLinksCannotOwnProtectedState", DownloadHistoryHardLinksCannotOwnProtectedState);
         Test("DOWNLOAD_HISTORY.CookieAliasesUsePhysicalIdentity", DownloadHistoryCookieAliasesUsePhysicalIdentity);

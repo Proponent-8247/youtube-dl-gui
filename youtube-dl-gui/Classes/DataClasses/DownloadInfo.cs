@@ -213,6 +213,17 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
             Verbose("The file name schema is not properly set, falling back to the default one. Consider setting it in the settings, or making sure the schema list has a proper schema format on the main form.");
         }
         OutputDirectory.Append('\\').Append(EffectiveFileNameSchema).Append('\"');
+        if (HistoryExecution is not null) {
+            if (!HistoryExecution.TryBindOutputTemplate(OutputDirectory.ToString()[1..^1], out string protectedTemplate, out string outputError)) {
+                Verbose(outputError);
+                Status = DownloadStatus.ProgramError;
+                base.Arguments = null;
+                ArgumentsCensored = string.Empty;
+                DownloadHistoryExecution = null;
+                return false;
+            }
+            OutputDirectory.Clear().Append('\"').Append(protectedTemplate).Append('\"');
+        }
 
         if (!MostlyCustomArguments) {
             ArgumentsBuffer.Add($"-o {OutputDirectory}");

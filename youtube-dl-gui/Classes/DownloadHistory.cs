@@ -39,6 +39,9 @@ internal sealed class DownloadHistoryReport {
 internal sealed class DownloadHistoryLease : IDisposable {
     private Mutex? mutex;
     private FileStream? fileLock;
+    private readonly List<Microsoft.Win32.SafeHandles.SafeFileHandle> outputGuards = [];
+
+    internal void HoldOutputDirectory(Microsoft.Win32.SafeHandles.SafeFileHandle handle) => outputGuards.Add(handle);
     internal Microsoft.Win32.SafeHandles.SafeFileHandle? FileLockHandle => fileLock?.SafeFileHandle;
 
     private DownloadHistoryLease(Mutex ownedMutex) {
@@ -112,6 +115,8 @@ internal sealed class DownloadHistoryLease : IDisposable {
     }
 
     public void Dispose() {
+        for (int i = outputGuards.Count - 1; i >= 0; i--) outputGuards[i].Dispose();
+        outputGuards.Clear();
         FileStream? lockFile = Interlocked.Exchange(ref fileLock, null);
         lockFile?.Dispose();
 
@@ -126,18 +131,42 @@ internal sealed class DownloadHistoryExecution {
     internal string ArchivePath { get; }
     internal bool KeepBackup { get; }
     private readonly string[] PreparedArchiveEntries;
+    private readonly string LibraryRoot;
+    private string OutputDirectory;
 
-    internal DownloadHistoryExecution(string archivePath, bool keepBackup, IEnumerable<string> preparedArchiveEntries) {
+    internal DownloadHistoryExecution(string archivePath, bool keepBackup, IEnumerable<string> preparedArchiveEntries,
+        string libraryRoot, string outputDirectory) {
         ArchivePath = archivePath;
         KeepBackup = keepBackup;
+        LibraryRoot = libraryRoot;
+        OutputDirectory = outputDirectory;
         PreparedArchiveEntries = preparedArchiveEntries as string[] ??
             preparedArchiveEntries.Distinct(StringComparer.Ordinal).OrderBy(entry => entry, StringComparer.Ordinal).ToArray();
     }
 
-    public DownloadHistoryLease AcquireValidatedLease() => DownloadHistory.AcquireValidatedExecutionLease(ArchivePath, KeepBackup, PreparedArchiveEntries, null);
 
-    public DownloadHistoryLease AcquireValidatedLease(Func<bool> cancellationRequested) =>
-        DownloadHistory.AcquireValidatedExecutionLease(ArchivePath, KeepBackup, PreparedArchiveEntries, cancellationRequested);
+    internal bool TryBindOutputTemplate(string template, out string safeTemplate, out string error) {
+        if (!DownloadHistory.TryValidateOutputTemplate(LibraryRoot, template, out string directory, out safeTemplate, out error))
+            return false;
+        OutputDirectory = directory;
+        return true;
+    }
+
+    public DownloadHistoryLease AcquireValidatedLease() => AcquireValidatedLeaseCore(null);
+
+    public DownloadHistoryLease AcquireValidatedLease(Func<bool> cancellationRequested) => AcquireValidatedLeaseCore(cancellationRequested);
+
+    private DownloadHistoryLease AcquireValidatedLeaseCore(Func<bool>? cancellationRequested) {
+        DownloadHistoryLease lease = DownloadHistory.AcquireValidatedExecutionLease(ArchivePath, KeepBackup, PreparedArchiveEntries, cancellationRequested);
+        try {
+            DownloadHistory.AcquireOutputDirectoryGuards(lease, LibraryRoot, OutputDirectory, cancellationRequested);
+            return lease;
+        }
+        catch {
+            lease.Dispose();
+            throw;
+        }
+    }
 
 
     // This overload deliberately assumes the execution lease is still held by the caller.
@@ -201,6 +230,105 @@ internal static class DownloadHistory {
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetFileInformationByHandle(
         Microsoft.Win32.SafeHandles.SafeFileHandle handle, out NativeFileInfo info);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenDirectoryHandle(
+        string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+        uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    private static IEnumerable<string> OutputDescendants(string root, string directory) {
+        string parent = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string target = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.Equals(parent, target, StringComparison.OrdinalIgnoreCase)) yield break;
+        if (!target.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The protected output directory escapes the active library.");
+        string current = parent + Path.DirectorySeparatorChar;
+        foreach (string component in target.Substring(parent.Length + 1).Split(Path.DirectorySeparatorChar)) {
+            if (component.Length == 0 || component == "." || component == ".." ||
+                component.TrimEnd(' ', '.') != component || component.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new InvalidOperationException("The protected output directory contains an ambiguous Windows path component.");
+            current = Path.Combine(current, component);
+            yield return current;
+        }
+    }
+
+    internal static bool TryValidateOutputTemplate(string root, string template, out string directory,
+        out string safeTemplate, out string error) {
+        directory = safeTemplate = error = string.Empty;
+        try {
+            if (template.IndexOf('"') >= 0 || template.Any(char.IsControl))
+                throw new InvalidOperationException("The protected output path contains quotes or control characters.");
+            int separator = Math.Max(template.LastIndexOf('/'), template.LastIndexOf('\\'));
+            if (separator < 0 || separator == template.Length - 1)
+                throw new InvalidOperationException("The protected output template has no directory or filename.");
+            string rawDirectory = template.Substring(0, separator + 1);
+            // Metadata-dependent directory names cannot be pinned before the
+            // provider resolves them. The filename itself remains a template.
+            directory = ResolveActiveDownloadRoot(rawDirectory);
+            foreach (string descendant in OutputDescendants(root, directory)) {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(descendant); }
+                catch (FileNotFoundException) { break; }
+                catch (DirectoryNotFoundException) { break; }
+                if ((attributes & FileAttributes.ReparsePoint) != 0 || (attributes & FileAttributes.Directory) == 0)
+                    throw new InvalidOperationException("Download History refuses a reparse-point or non-directory output descendant: " + descendant);
+            }
+            // The emitted directory is the exact absolute directory we checked,
+            // not a second environment expansion or lexical alias at launch.
+            safeTemplate = EscapeYtDlpLiteralPathForArgument(directory.TrimEnd('\\', '/')) + "\\" + template.Substring(separator + 1);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            InvalidOperationException or NotSupportedException or System.Security.SecurityException) {
+            error = "Download History cannot safely protect the output directory: " + ex.Message;
+            return false;
+        }
+    }
+
+    private static bool HoldDirectory(DownloadHistoryLease lease, string path, bool follow, bool permitReparse) {
+        const uint readAttributes = 0x80, shareRead = 1, openExisting = 3;
+        const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
+        var handle = OpenDirectoryHandle(path, readAttributes, shareRead, IntPtr.Zero, openExisting,
+            backupSemantics | (follow ? 0U : openReparsePoint), IntPtr.Zero);
+        if (handle.IsInvalid) {
+            int error = Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new InvalidOperationException("Download History cannot pin the output directory " + path + " (Win32 " + error + ").");
+        }
+        try {
+            if (!GetFileInformationByHandle(handle, out NativeFileInfo info))
+                throw new InvalidOperationException("Download History cannot verify the pinned output directory: " + path);
+            bool reparse = (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0;
+            if ((info.Attributes & (uint)FileAttributes.Directory) == 0 || (!permitReparse && reparse))
+                throw new InvalidOperationException("Download History refuses a reparse-point or non-directory output descendant: " + path);
+            // Deny write/delete opens on the directory object itself while the
+            // provider runs. Child media files remain independently writable.
+            lease.HoldOutputDirectory(handle);
+            return reparse;
+        }
+        catch {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    internal static void AcquireOutputDirectoryGuards(DownloadHistoryLease lease, string root,
+        string directory, Func<bool>? cancellationRequested) {
+        if (!PathEquals(root, GetLibraryRoot()))
+            throw new InvalidOperationException("The active download root changed after command preparation.");
+        if (cancellationRequested?.Invoke() == true) throw new OperationCanceledException();
+        string rootPath = Path.GetFullPath(root);
+        // The explicitly selected library root may itself be a mount/junction.
+        // Pin both that link and its followed target, never permit descendants.
+        if (HoldDirectory(lease, rootPath, false, true)) HoldDirectory(lease, rootPath, true, false);
+        foreach (string descendant in OutputDescendants(root, directory)) {
+            if (cancellationRequested?.Invoke() == true) throw new OperationCanceledException();
+            // Each parent is pinned before creating/checking its direct child.
+            // A racing junction at the new child is opened no-follow and refused.
+            if (!Directory.Exists(descendant)) Directory.CreateDirectory(descendant);
+            HoldDirectory(lease, descendant, false, false);
+        }
+    }
 
     private static bool TryGetExistingFileInfo(string path, out NativeFileInfo info) {
         info = default;
@@ -1173,6 +1301,11 @@ internal static class DownloadHistory {
                 }
             }
 
+            string preparedRoot = GetLibraryRoot();
+            if (!TryValidateOutputTemplate(preparedRoot,
+                EscapeYtDlpLiteralPathForArgument(preparedRoot.TrimEnd('\\', '/')) + "\\" + fileNameSchema,
+                out string preparedOutputDirectory, out _, out error)) return false;
+
             if (!EnsureReady(out error)) return false;
             string preparedArchive = EffectiveArchivePath;
             if (!TryResolveEffectiveYtDlpCacheRoot(customArguments, out string? cacheRoot, out string cacheError)) {
@@ -1184,7 +1317,8 @@ internal static class DownloadHistory {
                 return false;
             }
             if (!RememberFileNameSchema(fileNameSchema, out error)) return false;
-            execution = new DownloadHistoryExecution(preparedArchive, KeepBackup, LastReportInternal.ArchiveSnapshot);
+            execution = new DownloadHistoryExecution(preparedArchive, KeepBackup, LastReportInternal.ArchiveSnapshot,
+                preparedRoot, preparedOutputDirectory);
             string preparedArchiveArgument = EscapeYtDlpLiteralPathForArgument(preparedArchive);
             string preparedChapterRootArgument = EscapeYtDlpLiteralPathForArgument(GetLibraryRoot());
             string preparedChapterPathArgument = ArgumentList.EscapeArgument("chapter:" + preparedChapterRootArgument);

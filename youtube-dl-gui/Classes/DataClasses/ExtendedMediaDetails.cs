@@ -573,6 +573,16 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
         }
 
         OutputPath.Append('\\').Append(Schema).Append('\"');
+        if (HistoryExecution is not null) {
+            if (!HistoryExecution.TryBindOutputTemplate(OutputPath.ToString()[4..^1], out string protectedTemplate, out string outputError)) {
+                Log.Write(outputError);
+                base.Arguments = null;
+                ArgumentsCensored = string.Empty;
+                DownloadHistoryExecution = null;
+                return false;
+            }
+            OutputPath.Clear().Append("-o \"").Append(protectedTemplate).Append('\"');
+        }
         ArgumentBuffer.Add(OutputPath.ToString());
         OutputPath.Clear();
         #endregion

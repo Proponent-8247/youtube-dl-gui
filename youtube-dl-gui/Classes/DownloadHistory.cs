@@ -286,9 +286,9 @@ internal static class DownloadHistory {
     }
 
     private static bool HoldDirectory(DownloadHistoryLease lease, string path, bool follow, bool permitReparse) {
-        const uint readAttributes = 0x80, shareRead = 1, openExisting = 3;
+        const uint readDirectory = 0x81, shareRead = 1, openExisting = 3;
         const uint backupSemantics = 0x02000000, openReparsePoint = 0x00200000;
-        var handle = OpenDirectoryHandle(path, readAttributes, shareRead, IntPtr.Zero, openExisting,
+        var handle = OpenDirectoryHandle(path, readDirectory, shareRead, IntPtr.Zero, openExisting,
             backupSemantics | (follow ? 0U : openReparsePoint), IntPtr.Zero);
         if (handle.IsInvalid) {
             int error = Marshal.GetLastWin32Error();

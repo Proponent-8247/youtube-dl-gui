@@ -1647,7 +1647,7 @@ internal static partial class AuditRegression {
 
     private static void DownloadHistoryCreateDirectoryJunction(string link, string target) {
         System.Diagnostics.ProcessStartInfo psi = new System.Diagnostics.ProcessStartInfo {
-            FileName = "cmd.exe", Arguments = "/d /c mklink /J \\"" + link + "\\" \\"" + target + "\\"",
+            FileName = "cmd.exe", Arguments = "/d /c mklink /J \"" + link + "\" \"" + target + "\"",
             UseShellExecute = false, CreateNoWindow = true
         };
         using (System.Diagnostics.Process process = System.Diagnostics.Process.Start(psi)) {

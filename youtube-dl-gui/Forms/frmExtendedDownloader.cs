@@ -859,7 +859,10 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 }
             }
             finally {
-                if (DownloadLaunch.Started) HistoryExecution?.RefreshBackupAfterRun();
+                if (DownloadLaunch.Started) {
+                    Ownership.Dispose();
+                    HistoryExecution?.RefreshBackupAfterRun();
+                }
             }
 
             this.Invoke(() => {
@@ -1224,7 +1227,10 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                     });
                 }
                 finally {
-                    if (DownloadLaunch.Started) BatchHistoryExecution?.RefreshBackupAfterRun();
+                    if (DownloadLaunch.Started) {
+                        Ownership.Dispose();
+                        BatchHistoryExecution?.RefreshBackupAfterRun();
+                    }
                 }
             }
 

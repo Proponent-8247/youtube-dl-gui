@@ -419,7 +419,12 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                     };
                 }
                 finally {
-                    if (DownloadLaunch.Started) HistoryExecution?.RefreshBackupAfterRun();
+                    if (DownloadLaunch.Started) {
+                        // End process ownership before refreshing or releasing the
+                        // archive/output guards, even after an exceptional exit.
+                        Ownership.Dispose();
+                        HistoryExecution?.RefreshBackupAfterRun();
+                    }
                 }
             }
             catch (ThreadAbortException) {

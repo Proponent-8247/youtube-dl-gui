@@ -24,6 +24,64 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void MergerDoubleClickQueuesOnlyClickedStreams() {
+        using (Form form = (Form)New("youtube_dl_gui.frmMerger")) {
+            object data = New("youtube_dl_gui.FfprobeData");
+            string input = Path.Combine(Environment.CurrentDirectory, "audit-multistream.mkv");
+            Set(data.GetType(), data, "FilePath", input);
+            object format = New("youtube_dl_gui.FfprobeSubdata+Format");
+            Set(format.GetType(), format, "filename", input);
+            Set(data.GetType(), data, "Format", format);
+            // Interleaved global indexes and two audio streams; use the
+            // real source-selection and double-click event handlers.
+            string[] types = { "video", "audio", "subtitle", "attachment", "audio" };
+            Array streams = Array.CreateInstance(T("youtube_dl_gui.FfprobeSubdata+Stream"), types.Length);
+            for (int i = 0; i < types.Length; i++) {
+                object stream = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                Set(stream.GetType(), stream, "index", i);
+                Set(stream.GetType(), stream, "codec_type", types[i]);
+                object tag = New("youtube_dl_gui.FfprobeNodeTag", data, stream);
+                Set(stream.GetType(), stream, "Node", new TreeNode(types[i] + i) { Tag = tag });
+                Set(stream.GetType(), stream, "QueuedNode", new TreeNode(types[i] + i) { Tag = tag });
+                streams.SetValue(stream, i);
+            }
+            Set(data.GetType(), data, "MediaStreams", streams);
+            ((System.Collections.IList)Get(form, "LoadedMediaFiles")).Add(data);
+            ListBox files = (ListBox)Field(form, "lbFileSources");
+            files.Items.Add(input);
+            files.SelectedIndex = 0;
+            TreeView sources = (TreeView)Field(form, "tvSelectedSources");
+            TreeView selected = (TreeView)Field(form, "tvSelectedStreams");
+            int[][] indexes = { new[] { 0 }, new[] { 1, 4 }, new[] { 2 }, new[] { 3 } };
+            Action<TreeNode> click = node => Call(form.GetType(), form, "tvSelectedSources_NodeMouseDoubleClick",
+                sources, new TreeNodeMouseClickEventArgs(node, MouseButtons.Left, 2, 0, 0));
+            Action<int[]> verify = expected => {
+                int[] actual = selected.Nodes.Cast<TreeNode>().SelectMany(root => root.Nodes.Cast<TreeNode>())
+                    .Select(node => (int)Get(Get(node.Tag, "Stream"), "index")).ToArray();
+                Require(expected.SequenceEqual(actual), "Wrong queued streams: " + string.Join(",", actual));
+                string args = (string)Call(form.GetType(), form, "GenerateList");
+                Equal("-i \"" + input + "\" " + string.Join(" ", expected.Select(index => "-map 0:" + index)), args);
+            };
+            for (int category = 1; category <= 4; category++) {
+                foreach (TreeNode root in selected.Nodes) root.Nodes.Clear();
+                Equal(indexes[category - 1].Length, sources.Nodes[category].Nodes.Count);
+                // Simulate a stale selection in another category.
+                sources.SelectedNode = sources.Nodes[category == 1 ? 2 : 1].Nodes[0];
+                click(sources.Nodes[category]);
+                verify(indexes[category - 1]);
+                click(sources.Nodes[category]); // no duplicate queue entries
+                verify(indexes[category - 1]);
+            }
+            foreach (TreeNode root in selected.Nodes) root.Nodes.Clear();
+            sources.SelectedNode = sources.Nodes[1].Nodes[0];
+            click(sources.Nodes[2].Nodes[1]);
+            verify(new[] { 4 });
+            foreach (TreeNode root in selected.Nodes) root.Nodes.Clear();
+            click(sources.Nodes[0]);
+            verify(new[] { 0, 1, 4, 2, 3 });
+        }
+    }
+
     private static bool BrushIsDisposed(System.Drawing.Brush brush) {
         try {
             using (System.Drawing.Brush clone = (System.Drawing.Brush)brush.Clone()) { }
@@ -158,6 +216,7 @@ internal static partial class AuditRegression {
 
     static partial void RunRepairWave3Tests() {
         Test("E2E_O026.MergerUsesSelectedInputPath", MergerUsesSelectedInputPath);
+        Test("CONVERSION.MergerDoubleClickQueuesOnlyClickedStreams", MergerDoubleClickQueuesOnlyClickedStreams);
         Test("E2E_O031.EmptyMergerDropIsIgnored", EmptyMergerDropIsIgnored);
         Test("E2E_O030.InvalidConversionPathIsContained", InvalidConversionPathIsContained);
         Test("E2E_O037.ClipboardContentionIsContained", ClipboardContentionIsContained);

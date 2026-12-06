@@ -250,63 +250,43 @@ public partial class frmMerger : LocalizedForm {
         }
     }
     private void tvSelectedSources_NodeMouseDoubleClick(object sender, TreeNodeMouseClickEventArgs e) {
-        if (e.Node is null) {
+        TreeNode? clicked = e.Node;
+        if (clicked is null || clicked.TreeView != tvSelectedSources) return;
+
+        // File root is Add All; category roots add only their own streams.
+        // Leaf actions use the clicked node, not a stale SelectedNode.
+        if (clicked.Parent is null) {
+            if (clicked.Index == 0) {
+                for (int category = 1; category < tvSelectedSources.Nodes.Count; category++)
+                    AddSourceCategory(category);
+            }
+            else AddSourceCategory(clicked.Index);
             return;
         }
 
-        if (e.Node.Parent is null) {
-            if (tvSelectedSources.Nodes[1].Nodes.Count > 0) {
-                for (int i = 0; i < tvSelectedSources.Nodes[1].Nodes.Count; i++) {
-                    TreeNode? QueuedNode = ((FfprobeNodeTag)tvSelectedSources.Nodes[1].Nodes[i].Tag).Stream.QueuedNode;
-                    if (QueuedNode is not null && !tvSelectedStreams.Nodes[0].Nodes.Contains(QueuedNode)) {
-                        tvSelectedStreams.Nodes[0].Nodes.Add(QueuedNode);
-                    }
-                }
-            }
+        AddSourceStream(clicked, clicked.Parent.Index, true);
+    }
 
-            if (tvSelectedSources.Nodes[2].Nodes.Count > 0) {
-                for (int i = 0; i < tvSelectedSources.Nodes[2].Nodes.Count; i++) {
-                    TreeNode? QueuedNode = ((FfprobeNodeTag)tvSelectedSources.Nodes[2].Nodes[i].Tag).Stream.QueuedNode;
-                    if (QueuedNode is not null && !tvSelectedStreams.Nodes[1].Nodes.Contains(QueuedNode)) {
-                        tvSelectedStreams.Nodes[1].Nodes.Add(QueuedNode);
-                    }
-                }
-            }
+    private void AddSourceCategory(int category) {
+        if (category < 1 || category > tvSelectedStreams.Nodes.Count) return;
+        foreach (TreeNode source in tvSelectedSources.Nodes[category].Nodes)
+            AddSourceStream(source, category, false);
+    }
 
-            if (tvSelectedSources.Nodes[3].Nodes.Count > 0) {
-                for (int i = 0; i < tvSelectedSources.Nodes[3].Nodes.Count; i++) {
-                    TreeNode? QueuedNode = ((FfprobeNodeTag)tvSelectedSources.Nodes[3].Nodes[i].Tag).Stream.QueuedNode;
-                    if (QueuedNode is not null && !tvSelectedStreams.Nodes[2].Nodes.Contains(QueuedNode)) {
-                        tvSelectedStreams.Nodes[2].Nodes.Add(QueuedNode);
-                    }
-                }
+    private void AddSourceStream(TreeNode source, int category, bool focusDuplicate) {
+        if (category < 1 || category > tvSelectedStreams.Nodes.Count ||
+            source.Tag is not FfprobeNodeTag tag || tag.Stream.QueuedNode is not TreeNode queued)
+            return;
+        TreeNode destination = tvSelectedStreams.Nodes[category - 1];
+        if (destination.Nodes.Contains(queued)) {
+            if (focusDuplicate) {
+                tvSelectedStreams.Focus();
+                tvSelectedStreams.SelectedNode = queued;
+                System.Media.SystemSounds.Asterisk.Play();
             }
-
-            if (tvSelectedSources.Nodes[4].Nodes.Count > 0) {
-                for (int i = 0; i < tvSelectedSources.Nodes[4].Nodes.Count; i++) {
-                    TreeNode? QueuedNode = ((FfprobeNodeTag)tvSelectedSources.Nodes[4].Nodes[i].Tag).Stream.QueuedNode;
-                    if (QueuedNode is not null && !tvSelectedStreams.Nodes[3].Nodes.Contains(QueuedNode)) {
-                        tvSelectedStreams.Nodes[3].Nodes.Add(QueuedNode);
-                    }
-                }
-            }
-
             return;
         }
-
-        TreeNode Node = ((FfprobeNodeTag)tvSelectedSources.SelectedNode.Tag).Stream.QueuedNode!;
-        int SelectedIndex = tvSelectedSources.SelectedNode.Parent.Index - 1;
-
-        if (tvSelectedStreams.Nodes[SelectedIndex].Nodes.Contains(Node)) {
-            tvSelectedStreams.Focus();
-            tvSelectedStreams.SelectedNode = Node;
-            System.Media.SystemSounds.Asterisk.Play();
-            return;
-        }
-
-        tvSelectedStreams.Nodes[SelectedIndex].Nodes.Add(Node);
-        //tvSelectedStreams.Nodes[tvSelectedSources.SelectedNode.Parent.Index - 1].Nodes.Add(
-        //    ((FfprobeNodeTag)tvSelectedSources.SelectedNode.Tag).Stream.QueuedNode);
+        destination.Nodes.Add(queued);
     }
     private void tvSelectedStreams_NodeMouseDoubleClick(object sender, TreeNodeMouseClickEventArgs e) {
         if (e.Node.Parent is not null) {

@@ -392,6 +392,7 @@ internal static partial class AuditRegression {
         Test("CONCURRENCY.ProviderChecksAndInstallShareOneGate", ProviderChecksAndInstallShareOneGate);
         Test("LIFETIME.UpdaterAsyncCloseWaitsForCancellationAndCatchesOuterErrors", UpdaterAsyncCloseWaitsForCancellationAndCatchesOuterErrors);
         Test("LIFETIME.UpdaterDirectFetchCloseCancelsWithoutUiException", UpdaterDirectFetchCloseCancelsWithoutUiException);
+        Test("LIFETIME.UpdaterHashLoopAndReleaseJsonHonorCancellation", UpdaterHashLoopAndReleaseJsonHonorCancellation);
         Test("RESOURCE.DownloadHistoryFailureTeardownJoinsWorkersBeforeDisposingEvents", DownloadHistoryFailureTeardownJoinsWorkersBeforeDisposingEvents);
         Test("RESOURCE.HarnessCleanupRestoresGlobalsBeforeThrowing", HarnessCleanupRestoresGlobalsBeforeThrowing);
         Test("SECURITY.UnsolicitedUpdaterReadyCannotClaimParentAcceptance", UnsolicitedUpdaterReadyCannotClaimParentAcceptance);

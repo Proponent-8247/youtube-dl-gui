@@ -191,7 +191,7 @@ internal static partial class AuditRegression {
 
     private static V011Scenario V011Start(string scenario, bool servePayload,
         bool failAfterUpdaterPid = false, int identityPublicationDelayMs = 0,
-        bool failAfterListenerCreation = false) {
+        bool failAfterListenerCreation = false, bool stallPayload = false) {
         string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));
         string debugApp = Path.Combine(root, "youtube-dl-gui", "bin", "Debug", "youtube-dl-gui.exe");
         string debugUpdater = Path.Combine(root, "youtube-dl-gui-updater", "bin", "Debug", "youtube-dl-gui-updater.exe");
@@ -216,7 +216,7 @@ internal static partial class AuditRegression {
         state.PayloadHash = V011Sha256(state.Payload);
         state.MainResult = Path.Combine(state.Root, "main-result.txt");
         state.UpdaterResult = Path.Combine(state.Root, "updater-result.txt");
-        if (servePayload) state.Server = new LoopbackResponse(200, state.Payload, null, false, "/youtube-dl-gui.exe");
+        if (servePayload) state.Server = new LoopbackResponse(200, state.Payload, null, stallPayload, "/youtube-dl-gui.exe");
         if (failAfterListenerCreation) {
             V011FaultRoot = state.Root;
             throw new InvalidOperationException("Injected V011 setup failure after listener creation");
@@ -465,7 +465,81 @@ internal static partial class AuditRegression {
             "Partially constructed V011 leaked its scenario files after cleanup");
     }
 
+
+    private static void ActualUpdaterCloseAtPhase(string phase) {
+        bool download = phase == "download";
+        using (V011Scenario state = V011Start("cancel-" + phase, phase != "after-parent",
+                stallPayload: download)) {
+            V011WaitFor(state.MainResult, "ack", 10000);
+            V011WaitFor(state.UpdaterResult, phase + "-pending", 25000);
+            Require(state.Main.WaitForExit(10000), "Parent has not exited at " + phase);
+            if (download) {
+                Require(state.Server.Sent.WaitOne(5000), "Download fixture did not send its partial response");
+                PumpUntil(() => Directory.GetFiles(state.Root, "update.*.part").Any(path => new FileInfo(path).Length > 0),
+                    5000, "Real download did not write staged bytes");
+            }
+            string backup = state.AppPath + ".old";
+            if (phase == "old-moved") {
+                Require(!File.Exists(state.AppPath), "Old-moved fixture did not reach the actual rename");
+                Equal(state.OriginalHash, FileSha256(backup));
+            }
+            else if (phase == "new-moved") {
+                Equal(state.PayloadHash, FileSha256(state.AppPath));
+                Equal(state.OriginalHash, FileSha256(backup));
+            }
+            else Equal(state.OriginalHash, FileSha256(state.AppPath));
+            state.Updater.Refresh();
+            Require(!state.Updater.HasExited && state.Updater.CloseMainWindow(),
+                "Could not close actual updater window at " + phase);
+            V011WaitForOutcome(state, "cancelled", 15000, "rollback", "replacement", "thread-exception");
+            Require(state.Updater.WaitForExit(10000), "Updater did not finish after closing at " + phase);
+            var result = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(result, "exit-code", "updater"));
+            Require(!result.ContainsKey("thread-exception") && !result.ContainsKey("replacement"),
+                "Unexpected terminal state at " + phase + ": " + V011Describe(result));
+            Equal(state.OriginalHash, FileSha256(state.AppPath));
+            Require(!File.Exists(backup), "Cancellation left a backup after restoring original at " + phase);
+            Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
+        }
+    }
+
+    private static void ActualUpdaterCrashPreservesRecoveryStateAtMoveBoundaries() {
+        Type form = LoadUpdaterAssembly().GetType("youtube_dl_gui_updater.frmUpdater", true);
+        foreach (string phase in new[] { "old-moved", "new-moved" }) {
+            using (V011Scenario state = V011Start("crash-" + phase, true)) {
+                V011WaitFor(state.MainResult, "ack", 10000);
+                V011WaitFor(state.UpdaterResult, phase + "-pending", 25000);
+                Require(state.Main.WaitForExit(10000), "Parent did not exit for crash fixture");
+                string backup = state.AppPath + ".old";
+                Equal(state.OriginalHash, FileSha256(backup));
+                Require(!state.Updater.HasExited, "Updater exited before hard termination");
+                state.Updater.Kill();
+                Require(state.Updater.WaitForExit(10000), "Hard-terminated updater still running");
+                // No cooperative finally or rollback ran: inspect crash residue
+                // before invoking the actual Release recovery preflight.
+                if (phase == "old-moved") {
+                    Require(!File.Exists(state.AppPath), "Crash-before-new-live unexpectedly restored old");
+                    Equal(1, Directory.GetFiles(state.Root, "update.*.part").Length);
+                    Equal(true, Call(form, null, "TryRestoreInterruptedBackup", state.AppPath));
+                    Equal(state.OriginalHash, FileSha256(state.AppPath));
+                    Require(!File.Exists(backup), "Recovered original retained its old filename");
+                }
+                else {
+                    Equal(state.PayloadHash, FileSha256(state.AppPath));
+                    Equal(false, Call(form, null, "TryRestoreInterruptedBackup", state.AppPath));
+                    Equal(state.PayloadHash, FileSha256(state.AppPath));
+                    Equal(state.OriginalHash, FileSha256(backup));
+                }
+            }
+        }
+    }
+
     private static void RunV011Tests() {
+        foreach (string phase in new[] { "after-parent", "download", "hash", "old-moved", "new-moved" }) {
+            string captured = phase;
+            Test("V011.ActualUpdaterCloseAtPhase." + captured, () => ActualUpdaterCloseAtPhase(captured));
+        }
+        Test("V011.ActualUpdaterCrashPreservesRecoveryStateAtMoveBoundaries", ActualUpdaterCrashPreservesRecoveryStateAtMoveBoundaries);
         Test("V011.EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords", V011EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords);
         Test("V011.ActualUpdaterExecutablesExchangeBoundPacket", ActualUpdaterExecutablesExchangeBoundPacket);
         Test("V011.ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash", ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash);

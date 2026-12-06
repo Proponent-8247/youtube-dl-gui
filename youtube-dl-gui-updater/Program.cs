@@ -90,6 +90,17 @@ static class Program {
             ApplicationData = new(Handle, ProcessID);
         }
 
+#if DEBUG
+        bool auditIpc = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC") == "1";
+        if (auditIpc) {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (sender, exception) => {
+                ExitCode = 1;
+                WriteAuditProgramEvidence("thread-exception=" + exception.Exception.GetType().Name);
+                Application.ExitThread();
+            };
+        }
+#endif
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
@@ -103,17 +114,9 @@ static class Program {
             // Exercise the actual Debug EXE, WinForms message pump and delayed
             // release request. No production command-line behavior is added.
             ExitCode = 1;
-            Application.ThreadException += (sender, exception) => {
-                string evidence = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT");
-                if (!string.IsNullOrWhiteSpace(evidence)) {
-                    try { File.AppendAllText(evidence, "thread-exception=" +
-                        exception.Exception.GetType().Name + Environment.NewLine); }
-                    catch (IOException) { } catch (UnauthorizedAccessException) { }
-                }
-                Application.ExitThread();
-            };
             SetTls();
             Application.Run(new frmUpdater((UpdateData?)null));
+            if (auditIpc) WriteAuditProgramEvidence("exit-code=" + ExitCode);
             return ExitCode;
         }
 #endif
@@ -123,8 +126,20 @@ static class Program {
 
         SetTls();
         Application.Run(ApplicationData is not null ? new frmUpdater(ApplicationData) : new frmUpdater(UpdateData));
+#if DEBUG
+        if (auditIpc) WriteAuditProgramEvidence("exit-code=" + ExitCode);
+#endif
         return ExitCode;
     }
+
+#if DEBUG
+    private static void WriteAuditProgramEvidence(string value) {
+        string evidence = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT");
+        if (string.IsNullOrWhiteSpace(evidence)) return;
+        try { File.AppendAllText(evidence, value + Environment.NewLine); }
+        catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+#endif
     
     private static bool InvalidData() {
         using frmUpdaterInvalidData Invalid = new();

@@ -85,17 +85,16 @@ internal static partial class AuditRegression {
             child = Process.Start(start);
             Require(child != null, "Could not start real direct-mode updater");
             PumpUntil(() => child.HasExited ||
-                (File.Exists(evidence) &&
-                 File.ReadAllText(evidence).Contains("direct-fetch-pending=1")),
+                V011ReadResult(evidence).ContainsKey("direct-fetch-pending"),
                 25000, "Updater did not reach the pending release await");
-            string prior = File.Exists(evidence) ? File.ReadAllText(evidence) : "";
+            string prior = V011Describe(V011ReadResult(evidence));
             Require(prior.Contains("direct-fetch-pending=1") && !child.HasExited,
                 "Updater exited before pending release await; evidence=" + prior);
             Require(child.CloseMainWindow(), "Could not close the updater's actual window");
             PumpUntil(() => child.HasExited, 10000,
                 "Updater did not finish cooperative cancellation after close");
             Require(child.WaitForExit(1000), "Updater process did not fully terminate");
-            string result = File.Exists(evidence) ? File.ReadAllText(evidence) : "";
+            string result = V011Describe(V011ReadResult(evidence));
             Equal(1, child.ExitCode);
             Require(result.Contains("cancelled=1"),
                 "Updater ended without cancellation evidence: " + result);
@@ -110,6 +109,46 @@ internal static partial class AuditRegression {
             try { Directory.Delete(fixture, true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private sealed class CancelOnReadStream : MemoryStream {
+        private readonly CancellationTokenSource cancellation;
+        internal int Reads;
+        internal CancelOnReadStream(byte[] bytes, CancellationTokenSource cancellation) : base(bytes) {
+            this.cancellation = cancellation;
+        }
+        public override int Read(byte[] buffer, int offset, int count) {
+            int read = base.Read(buffer, offset, count);
+            Reads++;
+            cancellation.Cancel();
+            return read;
+        }
+    }
+
+    private static void UpdaterHashLoopAndReleaseJsonHonorCancellation() {
+        Assembly updater = LoadUpdaterAssembly();
+        Type form = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
+        byte[] bytes = new byte[200000];
+        using (var token = new CancellationTokenSource())
+        using (var stream = new CancelOnReadStream(bytes, token)) {
+            Throws<OperationCanceledException>(() =>
+                Call(form, null, "ComputeHashWithCancellation", stream, token.Token));
+            Equal(1, stream.Reads);
+        }
+        using (MemoryStream stream = new MemoryStream(bytes))
+        using (var sha = System.Security.Cryptography.SHA256.Create()) {
+            byte[] expected = sha.ComputeHash(bytes);
+            byte[] actual = (byte[])Call(form, null, "ComputeHashWithCancellation", stream, CancellationToken.None);
+            Equal(Convert.ToBase64String(expected), Convert.ToBase64String(actual));
+        }
+        Type serializer = updater.GetType("youtube_dl_gui_updater.Serializer", true);
+        MethodInfo method = serializer.GetMethod("JsonDeserializeAsync", All).MakeGenericMethod(typeof(string));
+        using (var cancellation = new CancellationTokenSource()) {
+            cancellation.Cancel();
+            Task task = (Task)method.Invoke(null, new object[] { "\"fixture\"", cancellation.Token });
+            PumpUntil(() => task.IsCompleted, 2000, "Precancelled JSON parse did not finish");
+            Require(task.IsCanceled, "Precancelled release JSON parse was not cancelled");
         }
     }
 

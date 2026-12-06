@@ -8,16 +8,13 @@ internal static class Serializer {
         UseSimpleDictionaryFormat = true,
         SerializeReadOnlyTypes = false,
     };
-    public static async Task<T> JsonDeserializeAsync<T>(this string JSON) {
-        T ReturnData = default;
-
-        await Task.Run(() => {
+    public static Task<T> JsonDeserializeAsync<T>(this string JSON, CancellationToken cancellation) =>
+        Task.Run(() => {
+            cancellation.ThrowIfCancellationRequested();
             using MemoryStream Stream = new(Encoding.UTF8.GetBytes(JSON));
             DataContractJsonSerializer Serializer = new(typeof(T), Settings);
-            ReturnData = (T)Serializer.ReadObject(Stream);
-            Stream.Close();
-        });
-
-        return ReturnData;
-    }
+            T result = (T)Serializer.ReadObject(Stream);
+            cancellation.ThrowIfCancellationRequested();
+            return result;
+        }, cancellation);
 }

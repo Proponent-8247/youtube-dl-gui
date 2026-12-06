@@ -38,6 +38,15 @@ internal partial class frmUpdater : Form {
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+
+    // Real-process cancellation/crash fixtures pause with the actual file and
+    // UI lifetimes still active. No such gate is compiled into Release.
+    private static async Task AuditPauseAtPhaseAsync(string phase, CancellationToken cancellation) {
+        if (!AuditIpcMode || (!AuditScenario.Equals("cancel-" + phase, StringComparison.Ordinal)
+            && !AuditScenario.Equals("crash-" + phase, StringComparison.Ordinal))) return;
+        AuditWrite(phase + "-pending=1");
+        await Task.Delay(System.Threading.Timeout.Infinite, cancellation);
+    }
 #endif
 
 
@@ -290,6 +299,9 @@ internal partial class frmUpdater : Form {
             }
         }
 
+#if DEBUG
+        await AuditPauseAtPhaseAsync("after-parent", Cancellation);
+#endif
         Cancellation.ThrowIfCancellationRequested();
 
         // This will be the backup location for the current version.
@@ -327,6 +339,10 @@ internal partial class frmUpdater : Form {
             Program.DownloadClient.DownloadComplete += DownloadCompleted;
 
             // Download the update.
+#if DEBUG
+            if (AuditIpcMode && AuditScenario.Equals("cancel-download", StringComparison.Ordinal))
+                AuditWrite("download-pending=1");
+#endif
             await GetUpdate(FileUrl, UpdateDestination);
             Cancellation.ThrowIfCancellationRequested();
 
@@ -371,6 +387,9 @@ internal partial class frmUpdater : Form {
                 Cancellation.ThrowIfCancellationRequested();
                 File.Move(UpdateData.FileName, BackupLocation);
                 MovedOldVersion = true;
+#if DEBUG
+                await AuditPauseAtPhaseAsync("old-moved", Cancellation);
+#endif
             }
 
             // Move the new update to the last location.
@@ -378,6 +397,7 @@ internal partial class frmUpdater : Form {
             File.Move(UpdateDestination, UpdateData.FileName);
             MovedNewVersion = true;
 #if DEBUG
+            await AuditPauseAtPhaseAsync("new-moved", Cancellation);
             if (AuditIpcMode && AuditScenario.Equals("rollback", StringComparison.OrdinalIgnoreCase)) {
                 AuditWrite("rollback-injected=1");
                 throw new InvalidOperationException("Audit-only rollback injection.");
@@ -468,6 +488,12 @@ internal partial class frmUpdater : Form {
                 this.Dispose();
             }
 #endif
+        }
+        finally {
+            // The shared client can still have posted progress notifications.
+            // Detach on every outcome, including pre-replacement refusal.
+            Program.DownloadClient.ProgressChanged -= DownloadProgressChanged;
+            Program.DownloadClient.DownloadComplete -= DownloadCompleted;
         }
     }
     private async Task GetVersionFromGithub() {
@@ -594,17 +620,35 @@ internal partial class frmUpdater : Form {
 
         // zzz
     }
+    private static byte[] ComputeHashWithCancellation(Stream stream, CancellationToken cancellation) {
+        using SHA256 hash = SHA256.Create();
+        byte[] buffer = new byte[81920];
+        while (true) {
+            cancellation.ThrowIfCancellationRequested();
+            int read = stream.Read(buffer, 0, buffer.Length);
+            cancellation.ThrowIfCancellationRequested();
+            if (read == 0) break;
+            hash.TransformBlock(buffer, 0, read, buffer, 0);
+        }
+        hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        cancellation.ThrowIfCancellationRequested();
+        return hash.Hash;
+    }
+
     private async Task VerifyHash(string Url, string FileName) {
         while (true) {
             Program.CancelToken.Token.ThrowIfCancellationRequested();
             pbDownloadProgress.Text = Language.pbDownloadProgressCalculatingHash;
 
             byte[] Data;
-            using (SHA256 CNG = SHA256.Create())
+            CancellationToken cancellation = Program.CancelToken.Token;
             using (FileStream UpdateFileStream = File.OpenRead(FileName)) {
-                Data = await Task.Run(() => CNG.ComputeHash(UpdateFileStream), Program.CancelToken.Token);
+#if DEBUG
+                await AuditPauseAtPhaseAsync("hash", cancellation);
+#endif
+                Data = await Task.Run(() => ComputeHashWithCancellation(UpdateFileStream, cancellation), cancellation);
             }
-            Program.CancelToken.Token.ThrowIfCancellationRequested();
+            cancellation.ThrowIfCancellationRequested();
 
             string ReceivedHash = BitConverter.ToString(Data).Replace("-", "").ToLowerInvariant();
             string ExpectedHash = UpdateData.UpdateHash.ToLowerInvariant();

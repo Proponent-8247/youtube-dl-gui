@@ -14,6 +14,8 @@ internal static class Github {
     private const string AllReleaseRepo = "https://api.github.com/repos/Proponent-8247/youtube-dl-gui/releases";
 
     public static async Task<UpdateData> GetUpdateData() {
+        CancellationToken cancellation = Program.CancelToken.Token;
+        cancellation.ThrowIfCancellationRequested();
         bool CanRetry;
         int Retries = 0;
         string Data = null;
@@ -22,10 +24,11 @@ internal static class Github {
 
         do {
             try {
-                Data = await Program.DownloadClient.DownloadStringTaskAsync(new Uri(URL, UriKind.Absolute), Program.CancelToken.Token);
+                Data = await Program.DownloadClient.DownloadStringTaskAsync(new Uri(URL, UriKind.Absolute), cancellation);
                 CanRetry = false;
             }
             catch (Exception ex) {
+                cancellation.ThrowIfCancellationRequested();
                 while (ex.InnerException is not null)
                     ex = ex.InnerException;
 
@@ -33,7 +36,7 @@ internal static class Github {
                     throw ex;
 
                 if (Retries != MaxRetries && (ex is not HttpException hex || (int)hex.StatusCode > 499)) {
-                    await Task.Delay(RetryDelay);
+                    await Task.Delay(RetryDelay, cancellation);
                     Retries++;
                     CanRetry = true;
                     continue;
@@ -49,20 +52,22 @@ internal static class Github {
             }
         } while (CanRetry);
 
+        cancellation.ThrowIfCancellationRequested();
         GithubData GithubData;
 
         if (CheckForBetaUpdates) {
-            GithubData[] GithubDatas = await Data.JsonDeserializeAsync<GithubData[]>()
+            GithubData[] GithubDatas = await Data.JsonDeserializeAsync<GithubData[]>(cancellation)
                 ?? throw new Exception("Could not deserialize github release data properly.");
             GithubData = GithubData.GetNewestRelease(GithubDatas);
         }
         else {
-            GithubData = await Data.JsonDeserializeAsync<GithubData>();
+            GithubData = await Data.JsonDeserializeAsync<GithubData>(cancellation);
             if (GithubData is null) {
                 throw new Exception("Could not deserialize github data properly.");
             }
         }
 
+        cancellation.ThrowIfCancellationRequested();
         return new UpdateData() {
             FileName = Environment.CurrentDirectory + Path.DirectorySeparatorChar + Language.ApplicationName + ".exe",
             UpdateHash = GithubData.ExecutableHash,

@@ -96,13 +96,31 @@ internal static partial class AuditRegression {
                 string corrupt = fixture.Archive + (corruptBackup ? ".bak" : "");
                 string oversized = "youtube " + new string('z', 8193) + "\r\n";
                 File.WriteAllText(corrupt, oversized, new UTF8Encoding(false));
-                // This is the validation lease acquired before provider start.
-                // No caller can proceed using this prepared execution after
-                // either authoritative recovery source becomes invalid.
+                // Exercise the actual compiled process launch boundary, not
+                // merely a source-text ordering assertion or lease call.
+                string marker = Path.Combine(fixture.Root, "provider.pid");
                 Throws<InvalidOperationException>(() => {
-                    using (IDisposable lease = (IDisposable)Call(execution.GetType(), execution, "AcquireValidatedLease")) { }
+                    using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch",
+                        execution, (Func<bool>)(() => false)))
+                    using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                        Call(launch.GetType(), launch, "TryStart", process);
+                    }
                 });
+                Require(!File.Exists(marker), "Oversized authoritative archive started a provider");
                 Equal(oversized, File.ReadAllText(corrupt, Encoding.UTF8));
+                File.WriteAllText(corrupt, "youtube safeEntry\n", new UTF8Encoding(false));
+                fixture.History.GetField("PreparedKey", All).SetValue(null, null);
+                fixture.History.GetField("fNeedsReconciliation", All).SetValue(null, false);
+                Require(DownloadHistoryArguments(fixture.History, "%(title)s-%(id)s.%(ext)s",
+                    null, out arguments, out error, out execution), error);
+                using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch",
+                    execution, (Func<bool>)(() => false)))
+                using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                    Equal(true, Call(launch.GetType(), launch, "TryStart", process));
+                    Require(WaitForHarnessChild(process, 5000), "Repaired archive launch did not finish");
+                    Equal(7, process.ExitCode);
+                    Require(File.Exists(marker), "Positive control failed to launch the provider");
+                }
             }
         }
     }

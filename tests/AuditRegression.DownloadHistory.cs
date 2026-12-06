@@ -3585,24 +3585,74 @@ internal static partial class AuditRegression {
     }
 
     private static void DownloadHistoryCancellationIsRecheckedBeforeProcessStart() {
-        string root = Directory.GetParent(Path.GetDirectoryName(App.Location)).Parent.Parent.FullName;
-        string standard = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmDownloader.cs"));
-        string extended = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmExtendedDownloader.cs"));
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            DownloadHistoryEnable(fixture, string.Empty);
+            string arguments, error;
+            object execution;
+            Require(DownloadHistoryArguments(fixture.History, "%(id)s.%(ext)s", null,
+                out arguments, out error, out execution), error);
+            bool cancelled = false;
+            Func<bool> cancellation = () => cancelled;
+            string marker = Path.Combine(fixture.Root, "cancelled-launch.pid");
+            using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, cancellation))
+            using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                cancelled = true; // actual lease already acquired
+                Equal(false, Call(launch.GetType(), launch, "TryStart", process));
+                Require(!File.Exists(marker), "A cancelled protected launch started its child");
+            }
+            using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", null, cancellation))
+            using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                Equal(false, Call(launch.GetType(), launch, "TryStart", process));
+                Require(!File.Exists(marker), "A cancelled unprotected launch started its child");
+            }
+            cancelled = false;
+            using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, cancellation))
+            using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                Equal(true, Call(launch.GetType(), launch, "TryStart", process));
+                Require(WaitForHarnessChild(process, 5000), "Valid guarded process did not finish");
+                Equal(7, process.ExitCode);
+                Require(File.Exists(marker), "Positive control did not actually launch");
+            }
+        }
+    }
 
-        int standardLease = standard.IndexOf("using DownloadHistoryLease? DownloadLease = HistoryExecution?.AcquireValidatedLease(() =>", StringComparison.Ordinal);
-        int standardGuard = standard.IndexOf("CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose", standardLease, StringComparison.Ordinal);
-        int standardStart = standard.IndexOf("DownloadProcess.Start();", standardLease, StringComparison.Ordinal);
-        Require(standardLease >= 0 && standardGuard > standardLease && standardStart > standardGuard, "Standard worker can start after cancellation while waiting for the archive lease");
-
-        int normalLease = extended.IndexOf("using DownloadHistoryLease? DownloadLease = HistoryExecution?.AcquireValidatedLease(() =>", StringComparison.Ordinal);
-        int normalGuard = extended.IndexOf("CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose", normalLease, StringComparison.Ordinal);
-        int normalStart = extended.IndexOf("DownloadProcess.Start();", normalLease, StringComparison.Ordinal);
-        Require(normalLease >= 0 && normalGuard > normalLease && normalStart > normalGuard, "Extended worker can start after cancellation while waiting for the archive lease");
-
-        int batchLease = extended.IndexOf("using DownloadHistoryLease? DownloadLease = BatchHistoryExecution?.AcquireValidatedLease(() =>", StringComparison.Ordinal);
-        int batchGuard = extended.IndexOf("CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose", batchLease, StringComparison.Ordinal);
-        int batchStart = extended.IndexOf("DownloadProcess.Start();", batchLease, StringComparison.Ordinal);
-        Require(batchLease >= 0 && batchGuard > batchLease && batchStart > batchGuard, "Extended batch worker can start after cancellation while waiting for the archive lease");
+    private static void DownloadHistoryActualLaunchRefusesLateJunction() {
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            DownloadHistoryEnable(fixture, string.Empty);
+            string arguments, error;
+            object execution;
+            Require(DownloadHistoryArguments(fixture.History, "creator\\%(id)s.%(ext)s", null,
+                out arguments, out error, out execution), error);
+            string target = Path.Combine(Environment.CurrentDirectory, "outside-launch-" + Guid.NewGuid().ToString("N"));
+            string link = Path.Combine(fixture.Root, "creator");
+            Directory.CreateDirectory(target);
+            string marker = Path.Combine(link, "provider-launched.pid");
+            try {
+                DownloadHistoryCreateDirectoryJunction(link, target);
+                Throws<InvalidOperationException>(() => {
+                    using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch",
+                        execution, (Func<bool>)(() => false)))
+                    using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                        Call(launch.GetType(), launch, "TryStart", process);
+                    }
+                });
+                Require(!Directory.EnumerateFileSystemEntries(target).Any(), "Provider wrote through the late junction");
+                Directory.Delete(link);
+                using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch",
+                    execution, (Func<bool>)(() => false)))
+                using (var process = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                    Equal(true, Call(launch.GetType(), launch, "TryStart", process));
+                    Require(WaitForHarnessChild(process, 5000), "Positive launch did not finish");
+                    Equal(7, process.ExitCode);
+                    Require(File.Exists(marker), "Positive control did not write into the original root");
+                }
+            }
+            finally {
+                if (Directory.Exists(link) && (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0)
+                    Directory.Delete(link);
+                Directory.Delete(target, true);
+            }
+        }
     }
 
     private static void DownloadHistorySettingsRejectIdRemovalWhileEnabled() {
@@ -4203,10 +4253,15 @@ internal static partial class AuditRegression {
         string root = Directory.GetParent(Path.GetDirectoryName(App.Location)).Parent.Parent.FullName;
         string standard = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmDownloader.cs"));
         string extended = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmExtendedDownloader.cs"));
-        Require(standard.Contains("HistoryExecution?.AcquireValidatedLease(() =>"), "Standard downloader does not launch through its cancellation-aware prepared archive context");
+        Require(standard.Contains("using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () =>") &&
+            standard.Contains("DownloadLaunch.TryStart(DownloadProcess)") && !standard.Contains("DownloadProcess.Start();"),
+            "Standard downloader bypasses the shared cancellation-aware launch boundary");
         Require(standard.Contains("HistoryExecution?.RefreshBackupAfterRun()"), "Standard downloader does not refresh archive backup after provider execution");
         Require(standard.IndexOf("DownloadHistory.Enabled ? DownloadHistory.AcquireArchiveLease()", StringComparison.Ordinal) < 0, "Standard downloader still binds locking to mutable live settings");
-        Require(extended.Contains("HistoryExecution?.AcquireValidatedLease(() =>") && extended.Contains("BatchHistoryExecution?.AcquireValidatedLease(() =>"), "Extended downloader paths do not launch through cancellation-aware prepared archive contexts");
+        Require(extended.Contains("using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () =>") &&
+            extended.Contains("using DownloadHistoryProviderLaunch DownloadLaunch = new(BatchHistoryExecution, () =>") &&
+            extended.Split(new[] { "DownloadLaunch.TryStart(DownloadProcess)" }, StringSplitOptions.None).Length == 3 &&
+            !extended.Contains("DownloadProcess.Start();"), "Extended worker paths bypass the shared cancellation-aware launch boundary");
         Require(extended.Contains("HistoryExecution?.RefreshBackupAfterRun()") && extended.Contains("BatchHistoryExecution?.RefreshBackupAfterRun()"), "Extended downloader paths do not refresh archive backups after provider execution");
         Require(extended.IndexOf("DownloadHistory.Enabled ? DownloadHistory.AcquireArchiveLease()", StringComparison.Ordinal) < 0, "Extended downloader still binds locking to mutable live settings");
     }
@@ -4417,6 +4472,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.FirstUseRaceAcquiresFileLockAfterDirectoryAppears", DownloadHistoryFirstUseRaceAcquiresFileLockAfterDirectoryAppears);
         Test("DOWNLOAD_HISTORY.LeaseWaitHonorsCancellation", DownloadHistoryLeaseWaitHonorsCancellation);
         Test("DOWNLOAD_HISTORY.CancellationIsRecheckedBeforeProcessStart", DownloadHistoryCancellationIsRecheckedBeforeProcessStart);
+        Test("DOWNLOAD_HISTORY.ActualLaunchRefusesLateJunction", DownloadHistoryActualLaunchRefusesLateJunction);
         Test("DOWNLOAD_HISTORY.SettingsRejectIdRemovalWhileEnabled", DownloadHistorySettingsRejectIdRemovalWhileEnabled);
         Test("DOWNLOAD_HISTORY.LibraryBindingPreventsCrossLibraryReuse", DownloadHistoryLibraryBindingPreventsCrossLibraryReuse);
         Test("DOWNLOAD_HISTORY.ActiveRootChangeTriggersInventoryRecovery", DownloadHistoryActiveRootChangeTriggersInventoryRecovery);

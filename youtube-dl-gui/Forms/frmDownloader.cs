@@ -316,12 +316,12 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                     pbStatus.ShowInTaskbar = true;
                 });
 
-                using DownloadHistoryLease? DownloadLease = HistoryExecution?.AcquireValidatedLease(() => CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose);
+                using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () => CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose);
                 if (CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose) {
                     return;
                 }
                 try {
-                    DownloadProcess.Start();
+                    if (!DownloadLaunch.TryStart(DownloadProcess)) return;
                 Ownership.Attach();
                 DownloadProcess.StandardInput.Close();
                 Output.Start();
@@ -419,7 +419,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                     };
                 }
                 finally {
-                    HistoryExecution?.RefreshBackupAfterRun();
+                    if (DownloadLaunch.Started) HistoryExecution?.RefreshBackupAfterRun();
                 }
             }
             catch (ThreadAbortException) {

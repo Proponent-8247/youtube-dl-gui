@@ -173,6 +173,43 @@ internal sealed class DownloadHistoryExecution {
     public void RefreshBackupAfterRun() => DownloadHistory.RefreshBackupAfterRun(ArchivePath, KeepBackup);
 }
 
+// Owns the same lease and guarded process-start boundary for all three
+// download workers. Tests can exercise the compiled boundary without a
+// network provider or a noninteractive WinForms desktop.
+internal sealed class DownloadHistoryProviderLaunch : IDisposable {
+    private readonly DownloadHistoryExecution? Execution;
+    private readonly Func<bool> CancellationRequested;
+    private DownloadHistoryLease? Lease;
+    private bool Disposed;
+    internal bool Started { get; private set; }
+
+    internal DownloadHistoryProviderLaunch(DownloadHistoryExecution? execution, Func<bool> cancellationRequested) {
+        Execution = execution;
+        CancellationRequested = cancellationRequested ?? throw new ArgumentNullException(nameof(cancellationRequested));
+        if (!CancellationRequested())
+            Lease = Execution?.AcquireValidatedLease(CancellationRequested);
+    }
+
+    internal bool TryStart(Process process) {
+        if (Disposed) throw new ObjectDisposedException(nameof(DownloadHistoryProviderLaunch));
+        if (Started) throw new InvalidOperationException("The provider launch already started a process.");
+        // Cancellation must be checked after waiting for the lease, even
+        // when history is disabled. Never start a protected process without
+        // the same lease and directory guards it will use for its lifetime.
+        if (CancellationRequested() || (Execution is not null && Lease is null)) return false;
+        if (!process.Start()) throw new InvalidOperationException("The provider process did not start.");
+        Started = true;
+        return true;
+    }
+
+    public void Dispose() {
+        if (Disposed) return;
+        Disposed = true;
+        Lease?.Dispose();
+        Lease = null;
+    }
+}
+
 internal sealed class DownloadHistorySettingsSnapshot {
     internal bool Enabled { get; init; }
     internal string ArchivePath { get; init; } = string.Empty;

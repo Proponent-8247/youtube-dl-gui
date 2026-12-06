@@ -718,13 +718,13 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                     rtbVerbose.Invoke(() => rtbVerbose.AppendLine(e.Data.Trim()));
                 }
             };
-            using DownloadHistoryLease? DownloadLease = HistoryExecution?.AcquireValidatedLease(() => CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose);
+            using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () => CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose);
             if (CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose) {
                 return;
             }
             try {
                 try {
-                    DownloadProcess.Start();
+                    if (!DownloadLaunch.TryStart(DownloadProcess)) return;
                 Ownership.Attach();
                 DownloadProcess.StandardInput.Close();
                 Output.Start();
@@ -859,7 +859,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 }
             }
             finally {
-                HistoryExecution?.RefreshBackupAfterRun();
+                if (DownloadLaunch.Started) HistoryExecution?.RefreshBackupAfterRun();
             }
 
             this.Invoke(() => {
@@ -1077,14 +1077,17 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                         rtbVerbose.Invoke(() => rtbVerbose.AppendLine($"Error: {e.Data.Trim()}"));
                     }
                 };
-                using DownloadHistoryLease? DownloadLease = BatchHistoryExecution?.AcquireValidatedLease(() => CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose);
+                using DownloadHistoryProviderLaunch DownloadLaunch = new(BatchHistoryExecution, () => CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose);
                 if (CancellationRequested || Status == DownloadStatus.Aborted || Status == DownloadStatus.AbortForClose) {
                     lvQueuedMedia.Invoke(() => lvQueuedMedia.Items[i].ImageIndex = StatusIcon.Waiting);
                     break;
                 }
                 try {
                     try {
-                        DownloadProcess.Start();
+                        if (!DownloadLaunch.TryStart(DownloadProcess)) {
+                            lvQueuedMedia.Invoke(() => lvQueuedMedia.Items[i].ImageIndex = StatusIcon.Waiting);
+                            break;
+                        }
                     Ownership.Attach();
                     DownloadProcess.StandardInput.Close();
                     Output.Start();
@@ -1221,7 +1224,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                     });
                 }
                 finally {
-                    BatchHistoryExecution?.RefreshBackupAfterRun();
+                    if (DownloadLaunch.Started) BatchHistoryExecution?.RefreshBackupAfterRun();
                 }
             }
 

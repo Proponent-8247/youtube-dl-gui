@@ -126,7 +126,9 @@ internal partial class frmUpdater : Form {
     protected override void OnFormClosing(FormClosingEventArgs e) {
         CancellationTokenSource Cancellation = Program.CancelToken;
         if (!Cancellation.IsCancellationRequested) Cancellation.Cancel();
-        if (e.CloseReason == CloseReason.UserClosing &&
+        // WM_CLOSE sent by another process can be classified as TaskManagerClosing.
+        // Both interactive close reasons require cooperative cancellation before disposal.
+        if ((e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.TaskManagerClosing) &&
             UpdateWorkflow is not null && !UpdateWorkflow.IsCompleted) {
             // Cancel, but keep controls alive until every async checkpoint and
             // transactional rollback has completed. frmUpdater_Shown closes later.

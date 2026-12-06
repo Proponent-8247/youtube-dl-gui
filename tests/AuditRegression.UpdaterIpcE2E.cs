@@ -588,6 +588,52 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void ActualMainStartupConfirmsRecordedUpdate() {
+        Type recovery = T("youtube_dl_gui.UpdateTransactionRecovery");
+        foreach (bool deleteBackup in new[] { false, true }) {
+            string root = Path.Combine(Path.GetTempPath(), "actual-update-startup-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            Process child = null;
+            try {
+                string live = Path.Combine(root, "youtube-dl-gui.exe");
+                File.Copy(App.Location, live);
+                string oldHash = FileSha256(live);
+                string staged = Path.Combine(root, "update." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N") + ".part");
+                File.Copy(live, staged);
+                File.AppendAllText(staged, "audit startup candidate", new UTF8Encoding(false));
+                string newHash = FileSha256(staged);
+                Call(recovery, null, "CreateReplacementReceipt", live, staged, newHash, CancellationToken.None);
+                File.Move(live, live + ".old");
+                File.Move(staged, live);
+                File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                    "[youtube-dl-gui]\r\nfirstTime=False\r\n" +
+                    "[General]\r\nCheckForUpdatesOnLaunch=False\r\nAutoUpdateYoutubeDl=False\r\n" +
+                    "DeleteUpdaterOnStartup=False\r\nDeleteBackupOnStartup=" + deleteBackup + "\r\n");
+                // This is the ordinary real executable entry point and actual
+                // main-form Shown handler, not the updater IPC test entry point.
+                child = Process.Start(new ProcessStartInfo(live) { UseShellExecute = false, WorkingDirectory = root });
+                Require(child != null, "Could not launch replacement application");
+                var watch = Stopwatch.StartNew();
+                while (File.Exists(live + ".update-state") && !child.HasExited && watch.ElapsedMilliseconds < 20000)
+                    Thread.Sleep(50);
+                Require(!child.HasExited, "Replacement application exited before startup confirmation");
+                Require(!File.Exists(live + ".update-state"), "Actual main startup did not confirm its recorded executable");
+                Require(!File.Exists(live + ".old"), "Actual main startup left a fixed backup name");
+                Equal(newHash, FileSha256(live));
+                string[] retained = Directory.GetFiles(root, "youtube-dl-gui.exe.old.retained.*");
+                Equal(deleteBackup ? 0 : 1, retained.Length);
+                if (!deleteBackup) Equal(oldHash, FileSha256(retained.Single()));
+            }
+            finally {
+                if (child != null) {
+                    StopHarnessProcess(child);
+                    child.Dispose();
+                }
+                try { Directory.Delete(root, true); } catch { }
+            }
+        }
+    }
+
     private static void UpdaterStartupRetiresOnlyMatchingOwnedBackup() {
         Type form = LoadUpdaterAssembly().GetType("youtube_dl_gui_updater.frmUpdater", true);
         Type recovery = T("youtube_dl_gui.UpdateTransactionRecovery");
@@ -632,6 +678,7 @@ internal static partial class AuditRegression {
 
     private static void RunV011Tests() {
         Test("V011.UpdaterStartupRetiresOnlyMatchingOwnedBackup", UpdaterStartupRetiresOnlyMatchingOwnedBackup);
+        Test("V011.ActualMainStartupConfirmsRecordedUpdate", ActualMainStartupConfirmsRecordedUpdate);
         foreach (string phase in new[] { "after-parent", "download", "hash", "receipt-created", "old-moved", "new-moved" }) {
             string captured = phase;
             Test("V011.ActualUpdaterCloseAtPhase." + captured, () => ActualUpdaterCloseAtPhase(captured));

@@ -501,6 +501,9 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
     }
     public override bool GenerateArguments() {
         DisposeAuthenticationConfig();
+        // Clear both launch and display arguments before validating a new request.
+        base.Arguments = null;
+        ArgumentsCensored = string.Empty;
         DownloadHistoryExecution = null;
         if (DownloadHistory.Enabled && SelectedType != DownloadType.Custom && (StartTime.HasValue || EndTime.HasValue)) {
             Log.Write("Download History cannot protect partial time-range downloads because yt-dlp's native archive identity represents the whole source. Disable Download History for intentional section/range downloads.");

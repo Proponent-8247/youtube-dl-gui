@@ -781,28 +781,42 @@ internal static partial class AuditRegression {
                 Equal(null, execution);
             }
 
-            // Exercise both real argument-generation entry points with the
-            // application-owned authentication object, not just raw options.
+            // Start from previously generated, unconsumed arguments. Both a
+            // fresh request and a rejected regeneration must be fail-closed.
             foreach (string target in new[] { fixture.Archive, fixture.Archive + ".bak", fixture.Archive + ".lock" }) {
-                object authentication = New("youtube_dl_gui.AuthenticationDetails");
-                Set(authentication.GetType(), authentication, "CookiesFile", target);
-                object standard = Download("https://example.invalid/video");
-                Set(standard.GetType(), standard, "Authentication", authentication);
-                var diagnostics = new List<string>();
-                Equal(false, Call(standard.GetType(), standard, "GenerateArguments",
-                    (Action<string>)(message => diagnostics.Add(message))));
-                Equal(null, Get(standard, "DownloadHistoryExecution"));
-                Require(diagnostics.Any(message => message.IndexOf("cookie", StringComparison.OrdinalIgnoreCase) >= 0),
-                    "Standard authentication collision was not reported");
-                object extended = New("youtube_dl_gui.ExtendedMediaDetails", "https://example.invalid/video");
-                Set(extended.GetType(), extended, "FileNameSchema", "%(title)s-%(id)s.%(ext)s");
-                Set(extended.GetType(), extended, "SelectedType", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
-                Set(extended.GetType(), extended, "CustomArguments", "--skip-download");
-                Set(extended.GetType(), extended, "Authentication", authentication);
-                Equal(false, Call(extended.GetType(), extended, "GenerateArguments"));
-                Equal(null, Get(extended, "DownloadHistoryExecution"));
-                Require(string.IsNullOrEmpty((string)Get(extended, "Arguments")),
-                    "Extended authentication collision retained executable arguments");
+                Type authType = T("youtube_dl_gui.AuthenticationDetails");
+                // The general reflection helper includes static constructors.
+                // AuthenticationDetails has a static initializer and an instance
+                // default constructor; bind the instance constructor explicitly.
+                object authentication = authType.GetConstructor(Type.EmptyTypes).Invoke(new object[0]);
+                Set(authType, authentication, "CookiesFile", target);
+                using (IDisposable standard = (IDisposable)Download("https://www.youtube.com/watch?v=9qFjkwAElDs"))
+                using (IDisposable extended = (IDisposable)New("youtube_dl_gui.ExtendedMediaDetails", "https://www.youtube.com/watch?v=9qFjkwAElDs")) {
+                    var diagnostics = new List<string>();
+                    Action<string> report = message => diagnostics.Add(message);
+                    Set(extended.GetType(), extended, "FileNameSchema", "%(title)s-%(id)s.%(ext)s");
+                    Set(extended.GetType(), extended, "SelectedType", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
+                    Set(extended.GetType(), extended, "CustomArguments", "--skip-download");
+
+                    Equal(true, Call(standard.GetType(), standard, "GenerateArguments", report));
+                    Require(Get(standard, "DownloadHistoryExecution") != null, "Standard positive control was not protected");
+                    Equal(true, Call(extended.GetType(), extended, "GenerateArguments"));
+                    Require(Get(extended, "DownloadHistoryExecution") != null, "Extended positive control was not protected");
+
+                    diagnostics.Clear();
+                    Set(standard.GetType(), standard, "Authentication", authentication);
+                    Set(extended.GetType(), extended, "Authentication", authentication);
+                    Equal(false, Call(standard.GetType(), standard, "GenerateArguments", report));
+                    Equal(null, Get(standard, "DownloadHistoryExecution"));
+                    Require(diagnostics.Any(message => message.IndexOf("cookie", StringComparison.OrdinalIgnoreCase) >= 0),
+                        "Standard authentication collision was not reported");
+                    Require(string.IsNullOrEmpty((string)Get(standard, "Arguments")), "Standard authentication collision retained executable arguments");
+                    Require(string.IsNullOrEmpty((string)Get(standard, "ArgumentsCensored")), "Standard authentication collision retained stale display arguments");
+                    Equal(false, Call(extended.GetType(), extended, "GenerateArguments"));
+                    Equal(null, Get(extended, "DownloadHistoryExecution"));
+                    Require(string.IsNullOrEmpty((string)Get(extended, "Arguments")), "Extended authentication collision retained executable arguments");
+                    Require(string.IsNullOrEmpty((string)Get(extended, "ArgumentsCensored")), "Extended authentication collision retained stale display arguments");
+                }
             }
 
             string safeCookies = Path.Combine(fixture.Root, "provider-cookies.txt");

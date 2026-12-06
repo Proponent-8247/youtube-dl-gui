@@ -120,6 +120,9 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
     public override bool GenerateArguments(Action<string> Verbose) {
         Status = DownloadStatus.Preparing;
         DisposeAuthenticationConfig();
+        // A rejected regeneration must not leave arguments from an earlier request.
+        base.Arguments = null;
+        ArgumentsCensored = string.Empty;
         DownloadHistoryExecution = null;
         string EffectiveFileNameSchema = FileNameSchema.IsNullEmptyWhitespace() ? "%(title)s-%(id)s.%(ext)s" : FileNameSchema;
 

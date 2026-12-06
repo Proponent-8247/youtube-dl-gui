@@ -52,6 +52,18 @@ internal partial class frmUpdater : Form {
     // Real-process cancellation/crash fixtures pause with the actual file and
     // UI lifetimes still active. No such gate is compiled into Release.
     private static async Task AuditPauseAtPhaseAsync(string phase, CancellationToken cancellation) {
+        if (AuditIpcMode && AuditScenario == "recover-then-reject" && phase == "after-parent") {
+            string result = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_UPDATER_RESULT");
+            if (string.IsNullOrWhiteSpace(result)) throw new IOException("Audit result path unavailable.");
+            AuditWrite("after-parent-pending=1");
+            var deadline = Stopwatch.StartNew();
+            while (!File.Exists(result + ".resume")) {
+                cancellation.ThrowIfCancellationRequested();
+                if (deadline.ElapsedMilliseconds > 20000) throw new TimeoutException("Recovery fixture did not release its gate.");
+                await Task.Delay(50, cancellation);
+            }
+            return;
+        }
         if (!AuditIpcMode || (!AuditScenario.Equals("cancel-" + phase, StringComparison.Ordinal)
             && !AuditScenario.Equals("crash-" + phase, StringComparison.Ordinal))) return;
         AuditWrite(phase + "-pending=1");
@@ -318,6 +330,10 @@ internal partial class frmUpdater : Form {
 #endif
             return;
         }
+
+#if DEBUG
+        if (AuditIpcMode && AuditScenario == "recover-then-reject") AuditWrite("recovery-complete=1");
+#endif
 
         // The temp path of the file.
         string UpdateDestination = CreateUpdateDestinationPath(UpdateData.FileName);

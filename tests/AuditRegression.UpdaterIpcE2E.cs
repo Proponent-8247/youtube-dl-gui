@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 internal static partial class AuditRegression {
     // Evidence is appended by a live debug executable. A default ReadAllLines
@@ -211,7 +212,7 @@ internal static partial class AuditRegression {
         // production authenticity gate must execute even in DEBUG IPC tests.
         state.Payload = File.ReadAllBytes(debugApp).Concat(
             Encoding.ASCII.GetBytes("AUDIT-UPDATE-" + Guid.NewGuid().ToString("N"))).ToArray();
-        if (scenario == "wrong-application")
+        if (scenario == "wrong-application" || scenario == "recover-then-reject")
             state.Payload = File.ReadAllBytes(debugUpdater);
         state.PayloadHash = V011Sha256(state.Payload);
         state.MainResult = Path.Combine(state.Root, "main-result.txt");
@@ -327,6 +328,33 @@ internal static partial class AuditRegression {
             Require(!updater.ContainsKey("replacement"), "Unrelated executable was installed");
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(state.AppPath + ".old"), "Refused release changed backup state");
+            Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
+        }
+    }
+
+    private static void ActualUpdaterRecoversPriorTransactionBeforeRejectedRedownload() {
+        Type form = LoadUpdaterAssembly().GetType("youtube_dl_gui_updater.frmUpdater", true);
+        using (V011Scenario state = V011Start("recover-then-reject", true)) {
+            V011WaitFor(state.MainResult, "ack", 10000);
+            V011WaitFor(state.UpdaterResult, "after-parent-pending", 15000);
+            Require(state.Main.WaitForExit(10000), "Parent did not exit before recovery fixture");
+            string staged = (string)Call(form, null, "CreateUpdateDestinationPath", state.AppPath);
+            File.Copy(state.AppPath, staged);
+            File.AppendAllText(staged, "prior interrupted update", new UTF8Encoding(false));
+            Call(form, null, "CreateReplacementReceipt", state.AppPath, staged, FileSha256(staged), CancellationToken.None);
+            File.Move(state.AppPath, state.AppPath + ".old");
+            Require(!File.Exists(state.AppPath), "Fixture did not produce an interrupted transaction");
+            File.WriteAllText(state.UpdaterResult + ".resume", "ready");
+            Dictionary<string, string> updater = V011WaitForOutcome(state, "rollback", 25000,
+                "cancelled", "replacement", "recovery-refused");
+            Require(state.Updater.WaitForExit(10000), "Updater did not exit after rejected redownload");
+            updater = V011ReadResult(state.UpdaterResult);
+            Equal("1", V011RequireValue(updater, "recovery-complete", "updater"));
+            Equal("1", V011RequireValue(updater, "trust-rejected", "updater"));
+            Require(!updater.ContainsKey("replacement"), "Rejected redownload was installed");
+            Equal(state.OriginalHash, FileSha256(state.AppPath));
+            Require(!File.Exists(state.AppPath + ".old"), "Restored backup was not retired");
+            Require(!File.Exists(state.AppPath + ".update-state"), "Restored receipt was not retired");
             Equal(0, Directory.GetFiles(state.Root, "update.*.part").Length);
         }
     }
@@ -612,6 +640,7 @@ internal static partial class AuditRegression {
         Test("V011.EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords", V011EvidencePollingDoesNotBlockAppendOrAcceptPartialRecords);
         Test("V011.ActualUpdaterExecutablesExchangeBoundPacket", ActualUpdaterExecutablesExchangeBoundPacket);
         Test("V011.ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash", ActualUpdaterRejectsWrongAssemblyEvenWithMatchingReleaseHash);
+        Test("V011.ActualUpdaterRecoversPriorTransactionBeforeRejectedRedownload", ActualUpdaterRecoversPriorTransactionBeforeRejectedRedownload);
         Test("V011.ActualUpdaterCancellationLeavesApplicationUntouched", ActualUpdaterCancellationLeavesApplicationUntouched);
         Test("V011.ActualUpdaterRollbackRestoresApplication", ActualUpdaterRollbackRestoresApplication);
         Test("V011.UpdaterRestartNeverDiscardsSoleRecoveryExecutable", UpdaterRestartNeverDiscardsSoleRecoveryExecutable);

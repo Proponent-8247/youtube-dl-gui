@@ -781,6 +781,30 @@ internal static partial class AuditRegression {
                 Equal(null, execution);
             }
 
+            // Exercise both real argument-generation entry points with the
+            // application-owned authentication object, not just raw options.
+            foreach (string target in new[] { fixture.Archive, fixture.Archive + ".bak", fixture.Archive + ".lock" }) {
+                object authentication = New("youtube_dl_gui.AuthenticationDetails");
+                Set(authentication.GetType(), authentication, "CookiesFile", target);
+                object standard = Download("https://example.invalid/video");
+                Set(standard.GetType(), standard, "Authentication", authentication);
+                var diagnostics = new List<string>();
+                Equal(false, Call(standard.GetType(), standard, "GenerateArguments",
+                    (Action<string>)(message => diagnostics.Add(message))));
+                Equal(null, Get(standard, "DownloadHistoryExecution"));
+                Require(diagnostics.Any(message => message.IndexOf("cookie", StringComparison.OrdinalIgnoreCase) >= 0),
+                    "Standard authentication collision was not reported");
+                object extended = New("youtube_dl_gui.ExtendedMediaDetails", "https://example.invalid/video");
+                Set(extended.GetType(), extended, "FileNameSchema", "%(title)s-%(id)s.%(ext)s");
+                Set(extended.GetType(), extended, "SelectedType", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
+                Set(extended.GetType(), extended, "CustomArguments", "--skip-download");
+                Set(extended.GetType(), extended, "Authentication", authentication);
+                Equal(false, Call(extended.GetType(), extended, "GenerateArguments"));
+                Equal(null, Get(extended, "DownloadHistoryExecution"));
+                Require(string.IsNullOrEmpty((string)Get(extended, "Arguments")),
+                    "Extended authentication collision retained executable arguments");
+            }
+
             string safeCookies = Path.Combine(fixture.Root, "provider-cookies.txt");
             Equal(true, DownloadHistoryArguments(fixture.History, "%(title)s-%(id)s.%(ext)s",
                 "--cookies \"" + safeCookies + "\"", out arguments, out error, out execution));
@@ -3536,12 +3560,19 @@ internal static partial class AuditRegression {
             ManualResetEvent cancel = new ManualResetEvent(false);
             ManualResetEvent finished = new ManualResetEvent(false);
             Exception workerError = null;
+            string marker = Path.Combine(fixture.Root, "blocked-provider.pid");
             Thread worker = new Thread(delegate() {
                 started.Set();
                 try {
                     Func<bool> cancelled = delegate() { return cancel.WaitOne(0); };
-                    using (IDisposable ignored = (IDisposable)Call(execution.GetType(), execution, "AcquireValidatedLease", cancelled)) { }
-                    workerError = new Exception("Cancelled waiter unexpectedly acquired the protected archive lease");
+                    using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, cancelled))
+                    using (var provider = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                        if ((bool)Call(launch.GetType(), launch, "TryStart", provider)) {
+                            WaitForHarnessChild(provider, 5000);
+                            workerError = new Exception("Cancelled waiter unexpectedly launched the provider");
+                        }
+                        else workerError = new Exception("Cancelled blocked waiter unexpectedly acquired the protected lease");
+                    }
                 }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { workerError = ex; }
@@ -3561,6 +3592,7 @@ internal static partial class AuditRegression {
                 Require(finished.WaitOne(2000), "Cancellation did not interrupt the protected archive lease wait");
                 Require(worker.Join(2000), "Cancelled protected lease waiter did not finish");
                 if (workerError != null) throw workerError;
+                Require(!File.Exists(marker), "Blocked, cancelled provider worker produced a start marker");
             }
             finally {
                 // Signal cancellation before releasing the first lease; this

@@ -2699,7 +2699,7 @@ internal static partial class AuditRegression {
         }
     }
 
-    private static void DownloadHistoryMigrationFailureRollsBackMedia() {
+    private static void DownloadHistoryInventoryNeverMutatesMediaFamilies() {
         const string id = "9qFjkwAElDs";
         using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
             string directory = Path.Combine(fixture.Root, "youtube.com", "Video", "Casual Geographic");
@@ -2722,6 +2722,43 @@ internal static partial class AuditRegression {
                 Require(item.Value.SequenceEqual(File.ReadAllBytes(item.Key)), "Inventory rewrote existing library file: " + item.Key);
             }
             Require(File.Exists(media), "Inventory moved the representative media file");
+        }
+    }
+
+    // Historical reviewed name retained until the independent regression
+    // manifest can be revised. There is no media migration anymore. This
+    // distinct failure fixture tests the current non-mutating transaction.
+    private static void DownloadHistoryMigrationFailureRollsBackMedia() {
+        const string first = "9qFjkwAElDs", second = "9qFjkwAElDt";
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            string initial = DownloadHistoryWriteMediaWithInfo(fixture.Root, "First-" + first + ".mp4", "Youtube", first);
+            DownloadHistoryEnable(fixture, string.Empty);
+            string media = DownloadHistoryWriteMediaWithInfo(fixture.Root, "Legacy Title.mp4", "Youtube", second);
+            string stem = Path.Combine(fixture.Root, "Legacy Title");
+            File.WriteAllText(stem + ".description", "description", new UTF8Encoding(false));
+            File.WriteAllText(stem + ".vtt", "subtitle", new UTF8Encoding(false));
+            string[] mediaFiles = { initial, Path.ChangeExtension(initial, ".info.json"),
+                media, stem + ".info.json", stem + ".description", stem + ".vtt" };
+            string[] before = mediaFiles.Select(FileSha256).ToArray();
+            string primaryHash = FileSha256(fixture.Archive);
+            string backupHash = FileSha256(fixture.Archive + ".bak");
+            // Reads remain allowed; the actual archive replace/write must fail.
+            using (FileStream denyWrite = new FileStream(fixture.Archive, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                object refused = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+                Equal("Unavailable", DownloadHistoryStateName(refused));
+                Equal(false, DownloadHistoryCanReconcile(refused));
+                Equal(primaryHash, FileSha256(fixture.Archive));
+                Equal(backupHash, FileSha256(fixture.Archive + ".bak"));
+                for (int i = 0; i < mediaFiles.Length; i++) Equal(before[i], FileSha256(mediaFiles[i]));
+            }
+            object recovered = Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false, string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(recovered));
+            string[] entries = DownloadHistoryArchiveLines(fixture.Archive);
+            Equal(2, entries.Length);
+            Require(entries.Contains("youtube " + first) && entries.Contains("youtube " + second),
+                "Rebuild could not retry safely after the injected refusal");
+            Equal(FileSha256(fixture.Archive), FileSha256(fixture.Archive + ".bak"));
+            for (int i = 0; i < mediaFiles.Length; i++) Equal(before[i], FileSha256(mediaFiles[i]));
         }
     }
 
@@ -4350,7 +4387,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.UsesTopLevelInfoJsonIdentity", DownloadHistoryUsesTopLevelInfoJsonIdentity);
         Test("DOWNLOAD_HISTORY.MigratesLegacyMetadata", DownloadHistoryMigratesLegacyMetadata);
         Test("DOWNLOAD_HISTORY.MigrationFailureRollsBackMedia", DownloadHistoryMigrationFailureRollsBackMedia);
-        Test("DOWNLOAD_HISTORY.InventoryNeverMutatesMediaFamilies", DownloadHistoryMigrationFailureRollsBackMedia);
+        Test("DOWNLOAD_HISTORY.InventoryNeverMutatesMediaFamilies", DownloadHistoryInventoryNeverMutatesMediaFamilies);
         Test("DOWNLOAD_HISTORY.BlocksPartialAndUnsafeLibraries", DownloadHistoryBlocksPartialAndUnsafeLibraries);
         Test("DOWNLOAD_HISTORY.UnexpectedLossRequiresExplicitReset", DownloadHistoryUnexpectedLossRequiresExplicitReset);
         Test("DOWNLOAD_HISTORY.BackupRefreshRejectsCorruption", DownloadHistoryBackupRefreshRejectsCorruption);

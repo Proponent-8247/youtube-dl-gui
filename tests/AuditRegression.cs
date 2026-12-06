@@ -27,6 +27,7 @@ internal static partial class AuditRegression {
     private static Assembly App;
     private static readonly BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
     private static readonly List<XElement> Results = new List<XElement>();
+    private static readonly Dictionary<MethodInfo, string> NamedRegressionMethods = new Dictionary<MethodInfo, string>();
     private static string Self { get { return Assembly.GetExecutingAssembly().Location; } }
     private static Type T(string name) { return App.GetType(name, true); }
     private static object Call(Type type, object target, string name, params object[] args) {
@@ -50,11 +51,32 @@ internal static partial class AuditRegression {
         try { action(); } catch (TException) { return; }
         throw new Exception("Expected " + typeof(TException).Name);
     }
+    private static void RegisterNamedRegression(Dictionary<MethodInfo, string> methods, string name, Action action) {
+        MethodInfo method = action.Method;
+        // Captured lambdas may deliberately run the same generated method
+        // with different arguments. Only guard direct named static delegates.
+        if (action.Target != null || !method.IsStatic || method.Name.StartsWith("<", StringComparison.Ordinal)
+            || method.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), false)) return;
+        string previous;
+        if (methods.TryGetValue(method, out previous))
+            throw new InvalidOperationException("Duplicate named regression delegate: " + previous + " and " + name + " -> " + method.Name);
+        methods.Add(method, name);
+    }
+
+    private static void NamedRegressionProbe() { }
+
+    private static void DuplicateNamedRegressionMethodsAreRejected() {
+        var methods = new Dictionary<MethodInfo, string>();
+        RegisterNamedRegression(methods, "first", NamedRegressionProbe);
+        Throws<InvalidOperationException>(() => RegisterNamedRegression(methods, "second", NamedRegressionProbe));
+        Equal(1, methods.Count);
+    }
+
     private static void Test(string name, Action action) {
         Console.WriteLine("RUN " + name);
         var watch = Stopwatch.StartNew();
         var result = new XElement("testcase", new XAttribute("name", name), new XAttribute("classname", "AuditRegression"));
-        try { action(); Console.WriteLine("PASS " + name); }
+        try { RegisterNamedRegression(NamedRegressionMethods, name, action); action(); Console.WriteLine("PASS " + name); }
         catch (Exception e) { result.Add(new XElement("failure", new XAttribute("message", e.Message), e.ToString())); Console.WriteLine("FAIL " + name + ": " + e.Message); }
         result.Add(new XAttribute("time", watch.Elapsed.TotalSeconds.ToString(CultureInfo.InvariantCulture)));
         Results.Add(result);
@@ -168,6 +190,7 @@ internal static partial class AuditRegression {
             Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
             Set(T("youtube_dl_gui.Verification"), null, "YoutubeDlPath", Self);
             Set(T("youtube_dl_gui.Verification"), null, "FFmpegPath", Self);
+            Test("Harness.DuplicateNamedRegressionMethodsAreRejected", DuplicateNamedRegressionMethodsAreRejected);
             Test("H001.UncSourcePreserved", () => {
                 const string source = "\\\\server\\share\\video.mkv";
                 object media = New("youtube_dl_gui.ExtendedMediaDetails", source);

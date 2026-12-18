@@ -992,7 +992,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
             float Percentage = 0;
             string ETA = "Unknown";
             ExtendedMediaDetails MediaDetails;
-            string BatchTime = BatchHelper.CurrentTime;
+            string BatchTime = BatchHelper.CreateBatchId();
             bool BatchHadErrors = false;
 
             for (int i = 0; i < (int)lvQueuedMedia.Invoke(() => lvQueuedMedia.Items.Count); i++) {

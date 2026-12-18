@@ -1001,7 +1001,7 @@ public partial class frmMain : LocalizedForm {
         else if (rbAudio.Checked) { Type = DownloadType.Audio; }
         else if (rbCustom.Checked) { Type = DownloadType.Custom; }
         else { Type = DownloadType.Unknown; }
-        string BatchTime = BatchHelper.CurrentTime;
+        string BatchTime = BatchHelper.CreateBatchId();
 
         StartBatchWorker(() => {
             if (!BatchHelper.TryReadImportLinks(TextFile, out string[] ReadFile, out string ImportError)) {

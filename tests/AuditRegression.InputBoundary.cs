@@ -309,6 +309,50 @@ internal static partial class AuditRegression {
             Require(first != second, "Independent batches received the same identifier");
             Require(first.Length > 19 && first[4] == '_' && first[10] == '-', "Batch identifier lost its readable timestamp prefix: " + first);
         });
+        Test("Batch.UniqueIdsPropagateToBothOutputBuilders", () => {
+            Type downloads = T("youtube_dl_gui.Downloads");
+            Type helper = T("youtube_dl_gui.BatchHelper");
+            bool oldSeparate = (bool)downloads.GetProperty("SeparateBatchDownloads", All).GetValue(null, null);
+            bool oldDate = (bool)downloads.GetProperty("AddDateToBatchDownloadFolders", All).GetValue(null, null);
+            try {
+                Set(downloads, null, "SeparateBatchDownloads", true);
+                Set(downloads, null, "AddDateToBatchDownloadFolders", true);
+                string[] ids = Enumerable.Range(0, 6).Select(i => (string)Call(helper, null, "CreateBatchId")).ToArray();
+                Equal(ids.Length, ids.Distinct().Count());
+                for (int i = 0; i < ids.Length; i++) {
+                    if (i % 2 == 0) {
+                        using (IDisposable standard = (IDisposable)Download("https://example.invalid/video")) {
+                            Set(standard.GetType(), standard, "BatchDownload", true);
+                            Set(standard.GetType(), standard, "BatchTime", ids[i]);
+                            string command = Generate(standard);
+                            Require(command.Contains(ids[i]), "Standard output lost its batch ID: " + command);
+                            Require(!ids.Where(x => x != ids[i]).Any(x => command.Contains(x)), "Standard output used another batch ID");
+                        }
+                    }
+                    else {
+                        using (IDisposable extended = (IDisposable)New("youtube_dl_gui.ExtendedMediaDetails", "https://example.invalid/video")) {
+                            Set(extended.GetType(), extended, "SelectedType", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
+                            Set(extended.GetType(), extended, "CustomArguments", "--skip-download");
+                            Set(extended.GetType(), extended, "BatchDownloadItem", true);
+                            Set(extended.GetType(), extended, "BatchDownloadTime", ids[i]);
+                            Require((bool)Call(extended.GetType(), extended, "GenerateArguments"), "Extended batch command generation failed");
+                            string command = (string)Get(extended, "Arguments");
+                            Require(command.Contains(ids[i]), "Extended output lost its batch ID: " + command);
+                            Require(!ids.Where(x => x != ids[i]).Any(x => command.Contains(x)), "Extended output used another batch ID");
+                        }
+                    }
+                }
+            }
+            finally {
+                Set(downloads, null, "AddDateToBatchDownloadFolders", oldDate);
+                Set(downloads, null, "SeparateBatchDownloads", oldSeparate);
+            }
+            foreach (string file in new[] { "frmMain.cs", "frmExtendedDownloader.cs", "frmBatchDownloader.cs" }) {
+                string source = File.ReadAllText(Path.Combine(RepositoryRoot(), "youtube-dl-gui", "Forms", file));
+                Require(source.Contains("string BatchTime = BatchHelper.CreateBatchId();") &&
+                    !source.Contains("string BatchTime = BatchHelper.CurrentTime;"), file + " bypasses the shared batch ID generator");
+            }
+        });
         Test("P001.ApplicationUpdateUrlsUseForkReleases", () => {
             Type links = T("youtube_dl_gui.GithubLinks");
             Equal("https://api.github.com/repos/Proponent-8247/youtube-dl-gui/releases", Call(links, null, "GetApplicationReleaseMetadataUrl", false));

@@ -4387,7 +4387,86 @@ internal static partial class AuditRegression {
     }
 
 
+    // Exercise actual form event handlers and real controls. Only native
+    // modal presentation is substituted to make the harness deterministic.
+    private static void DownloadHistoryActualSettingsGuard() {
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            var prompts = new List<string>();
+            System.Windows.Forms.DialogResult answer = System.Windows.Forms.DialogResult.Cancel;
+            int childOpens = 0;
+            Func<string, string, System.Windows.Forms.MessageBoxButtons, System.Windows.Forms.MessageBoxIcon, System.Windows.Forms.DialogResult> prompt =
+                (message, title, buttons, icon) => { prompts.Add(title + ": " + message); return answer; };
+            Func<System.Windows.Forms.Form, System.Windows.Forms.DialogResult> present = child => {
+                Equal("youtube_dl_gui.frmDownloadHistory", child.GetType().FullName);
+                childOpens++;
+                return System.Windows.Forms.DialogResult.Cancel;
+            };
+            int original = (int)fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null);
+            int incompatible = Convert.ToInt32(Enum.Parse(T("youtube_dl_gui.GitID"), "YoutubeDl"));
+            using (var form = (System.Windows.Forms.Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                Type type = form.GetType();
+                Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                var provider = (System.Windows.Forms.ComboBox)type.GetField("cbSettingsDownloadsUpdatingYtdlType", All).GetValue(form);
+                var schema = (System.Windows.Forms.ComboBox)type.GetField("txtSettingsDownloadsFileNameSchema", All).GetValue(form);
+                var tab = (System.Windows.Forms.TabPage)type.GetField("tabDownloadsGeneral", All).GetValue(form);
+                var historyButton = tab.Controls.OfType<System.Windows.Forms.Button>().Single(button => button.Text == "Download History / Duplicate Prevention...");
+                Call(historyButton.GetType(), historyButton, "OnClick", EventArgs.Empty);
+                Equal(1, childOpens);
+                Equal(0, prompts.Count);
+                schema.Text = "unsaved-%(id)s.%(ext)s";
+                Call(historyButton.GetType(), historyButton, "OnClick", EventArgs.Empty);
+                Equal(1, childOpens);
+                Require(prompts.Last().Contains("Unsaved download settings"), "Unsaved schema warning not shown");
+                Equal("unsaved-%(id)s.%(ext)s", schema.Text);
+                schema.Text = "%(title)s-%(id)s.%(ext)s";
+                provider.SelectedIndex = incompatible;
+                Equal(incompatible, fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null));
+                Call(historyButton.GetType(), historyButton, "OnClick", EventArgs.Empty);
+                Equal(1, childOpens);
+                Require(prompts.Last().Contains("Save provider selection first"), "Transient provider warning not shown");
+                Call(type, form, "btnSettingsCancel_Click", form, EventArgs.Empty);
+                Equal(original, fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null));
+                Equal(false, fixture.History.GetProperty("Enabled", All).GetValue(null, null));
+            }
+
+            DownloadHistoryEnable(fixture, string.Empty);
+            using (var form = (System.Windows.Forms.Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                Type type = form.GetType();
+                Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                var provider = (System.Windows.Forms.ComboBox)type.GetField("cbSettingsDownloadsUpdatingYtdlType", All).GetValue(form);
+                var schema = (System.Windows.Forms.ComboBox)type.GetField("txtSettingsDownloadsFileNameSchema", All).GetValue(form);
+                provider.SelectedIndex = incompatible;
+                Equal(original, provider.SelectedIndex);
+                Equal(original, fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null));
+                Require(prompts.Last().Contains("Download History requires yt-dlp"), "Incompatible provider warning not shown");
+                foreach (string invalid in new[] { "%(title)s.%(ext)s", "%(title)s-%(id)s.txt" }) {
+                    schema.Text = invalid;
+                    Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                    Require(!form.IsDisposed, "Invalid schema closed the Settings form as saved");
+                    Equal("%(title)s-%(id)s.%(ext)s", fixture.Downloads.GetProperty("fileNameSchema", All).GetValue(null, null));
+                    Equal(true, fixture.History.GetProperty("Enabled", All).GetValue(null, null));
+                    Require(prompts.Last().Contains("Recoverable filename required"), "Recoverable filename warning not shown");
+                }
+                Call(type, form, "btnSettingsCancel_Click", form, EventArgs.Empty);
+            }
+
+            Call(fixture.History, null, "CommitSettings", false, string.Empty, true, null);
+            answer = System.Windows.Forms.DialogResult.No;
+            using (var form = (System.Windows.Forms.Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                Type type = form.GetType();
+                var schema = (System.Windows.Forms.ComboBox)type.GetField("txtSettingsDownloadsFileNameSchema", All).GetValue(form);
+                schema.Text = "%(title)s.%(ext)s";
+                Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                Require(!form.IsDisposed, "Disabled-history warning refusal still saved Settings");
+                Equal("%(title)s-%(id)s.%(ext)s", fixture.Downloads.GetProperty("fileNameSchema", All).GetValue(null, null));
+                Require(prompts.Last().Contains("strongly recommended"), "Previously enabled history did not warn on loss of recoverability");
+                Call(type, form, "btnSettingsCancel_Click", form, EventArgs.Empty);
+            }
+        }
+    }
+
     private static void DownloadHistorySettingsProviderRollbackCannotStrandProtection() {
+        DownloadHistoryActualSettingsGuard();
         string root = Directory.GetParent(Path.GetDirectoryName(App.Location)).Parent.Parent.FullName;
         string settingsSource = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmSettings.cs"));
 
@@ -4433,8 +4512,9 @@ internal static partial class AuditRegression {
                 Require(File.Exists(marker), "Captured-context positive control never launched");
             }
             File.Delete(marker);
-            object candidate = Call(fixture.History, null, "AnalyzeLibrary", string.Empty);
-            Equal("Healthy", DownloadHistoryStateName(candidate));
+            // CommitSettings requires the digest-bearing reconciliation result,
+            // not the read-only analysis report.
+            object candidate = DownloadHistoryReconcile(fixture, string.Empty, false);
             Call(fixture.History, null, "CommitSettings", true, string.Empty, false, candidate);
             Throws<InvalidOperationException>(() => {
                 using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, (Func<bool>)(() => false)))

@@ -24,7 +24,15 @@ public partial class frmSettings : LocalizedForm {
     private const int ProtocolInstallerTimeoutMilliseconds = 60_000;
     #endregion
 
-    public frmSettings() {
+    private readonly Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> HistoryPrompt;
+    private readonly Func<Form, DialogResult>? HistoryDialogPresenter;
+
+    public frmSettings() : this(null, null) { }
+
+    internal frmSettings(Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult>? historyPrompt,
+        Func<Form, DialogResult>? historyDialogPresenter) {
+        HistoryPrompt = historyPrompt ?? ((message, title, buttons, icon) => MessageBox.Show(this, message, title, buttons, icon));
+        HistoryDialogPresenter = historyDialogPresenter;
         LoadingForm = true;
         InitializeComponent();
         AddDownloadHistorySettingsButton();
@@ -49,7 +57,7 @@ public partial class frmSettings : LocalizedForm {
         };
         button.Click += (_, _) => {
             if (Downloads.YtdlType != YtdlType_Last) {
-                MessageBox.Show(this,
+                HistoryPrompt(
                     "The download provider selection has an unsaved change. Save or cancel/revert the parent Settings dialog before configuring Download History so the provider cannot be rolled back after protection is enabled.",
                     "Save provider selection first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -60,14 +68,17 @@ public partial class frmSettings : LocalizedForm {
             if (unsavedLibrary || unsavedSchema) {
                 string changed = unsavedLibrary && unsavedSchema ? "the download folder and filename format"
                     : unsavedLibrary ? "the download folder" : "the filename format";
-                DialogResult answer = MessageBox.Show(this,
+                DialogResult answer = HistoryPrompt(
                     "The Settings form has unsaved changes to " + changed + ". Download History uses the currently saved media library and filename format.\r\n\r\n" +
                     "Continue using the currently saved settings? Choose Cancel if you want to save these changes first.",
                     "Unsaved download settings", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
                 if (answer != DialogResult.OK) return;
             }
             using frmDownloadHistory history = new();
-            if (history.ShowDialog(this) != DialogResult.OK) return;
+            if (HistoryDialogPresenter is null) {
+                if (history.ShowDialog(this) != DialogResult.OK) return;
+            }
+            else if (HistoryDialogPresenter(history) != DialogResult.OK) return;
             int index = txtSettingsDownloadsFileNameSchema.Items.IndexOf(Downloads.fileNameSchema);
             if (index < 0) {
                 txtSettingsDownloadsFileNameSchema.Items.Add(Downloads.fileNameSchema);
@@ -686,7 +697,7 @@ public partial class frmSettings : LocalizedForm {
         if (DownloadHistory.Enabled &&
             (!DownloadHistory.HasRequiredIdTemplate(txtSettingsDownloadsFileNameSchema.Text) ||
              !DownloadHistory.HasRequiredExtensionTemplate(txtSettingsDownloadsFileNameSchema.Text))) {
-            MessageBox.Show(this,
+            HistoryPrompt(
                 "Download History is enabled, so the filename format must contain %(id)s and end in .%(ext)s. Disable Download History first if you want to remove either recovery field.",
                 "Recoverable filename required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             tcMain.SelectedTab = tabSettingsDownloads;
@@ -698,7 +709,7 @@ public partial class frmSettings : LocalizedForm {
             && DownloadHistory.HasRequiredExtensionTemplate(Downloads.fileNameSchema)
             && (!DownloadHistory.HasRequiredIdTemplate(txtSettingsDownloadsFileNameSchema.Text) ||
                 !DownloadHistory.HasRequiredExtensionTemplate(txtSettingsDownloadsFileNameSchema.Text))) {
-            DialogResult answer = MessageBox.Show(this,
+            DialogResult answer = HistoryPrompt(
                 "Download History is currently disabled. Files downloaded without %(id)s or without a terminal .%(ext)s may not be safely identifiable if you enable Download History again later. Keeping both recovery fields in filenames is strongly recommended.\r\n\r\nRemove a recovery field anyway?",
                 "Keep recoverable filenames while history is disabled", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (answer != DialogResult.Yes) {
@@ -983,7 +994,7 @@ public partial class frmSettings : LocalizedForm {
         }
         int selectedProvider = cbSettingsDownloadsUpdatingYtdlType.SelectedIndex;
         if (DownloadHistory.Enabled && selectedProvider is not ((int)GitID.YtDlp) and not ((int)GitID.YtDlpNightly)) {
-            MessageBox.Show(this,
+            HistoryPrompt(
                 "Download History requires yt-dlp or yt-dlp nightly. Disable Download History before switching to a youtube-dl provider.",
                 "Download History requires yt-dlp", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             LoadingForm = true;

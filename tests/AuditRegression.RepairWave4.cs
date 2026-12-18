@@ -88,6 +88,83 @@ internal static partial class AuditRegression {
         Require(il != null && il.Length > 1, "Cookies-from-browser help handler is still empty");
     }
 
+    private static void CookieFileBrowseAndValidationPreserveIntent() {
+        string root = Path.Combine(Environment.CurrentDirectory, "cookie-browse-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string selected = Path.Combine(root, "selected cookies.txt");
+        string manual = Path.Combine(root, "manual cookies.txt");
+        File.WriteAllText(selected, "# Netscape HTTP Cookie File");
+        File.WriteAllText(manual, "# Netscape HTTP Cookie File");
+        int pickerCalls = 0;
+        bool cancel = true;
+        string warning = null;
+        Func<OpenFileDialog, DialogResult> picker = dialog => {
+            pickerCalls++;
+            Require(dialog.CheckFileExists && dialog.CheckPathExists && dialog.ValidateNames &&
+                !dialog.Multiselect && dialog.RestoreDirectory, "Cookie picker does not enforce a single existing file");
+            Require(dialog.Filter.Contains("*.txt") && dialog.Filter.Contains("*.*"), "Cookie picker has no usable file filter");
+            if (cancel) return DialogResult.Cancel;
+            dialog.FileName = selected;
+            return DialogResult.OK;
+        };
+        Action<string> warn = message => warning = message;
+        try {
+            using (Form form = (Form)New("youtube_dl_gui.frmAuthentication", picker, warn)) {
+                var text = (Control)Field(form, "txtCookiesFile");
+                var inset = (Button)text.GetType().GetField("InsetButton", All).GetValue(text);
+                text.Text = "unchanged on cancellation";
+                Call(inset.GetType(), inset, "OnClick", EventArgs.Empty);
+                Equal(1, pickerCalls);
+                Equal("unchanged on cancellation", text.Text);
+                cancel = false;
+                Call(inset.GetType(), inset, "OnClick", EventArgs.Empty);
+                Equal(2, pickerCalls);
+                Equal(selected, text.Text);
+                Call(form.GetType(), form, "btnAuthBeginDownload_Click", form, EventArgs.Empty);
+                Equal(DialogResult.OK, form.DialogResult);
+                object auth = Get(form, "Authentication");
+                Equal(selected, Get(auth, "CookiesFile"));
+                using (IDisposable config = (IDisposable)Call(T("youtube_dl_gui.ProviderAuthenticationConfig"), null, "Create", auth)) {
+                    string configText = File.ReadAllText((string)Get(config, "FilePath"));
+                    Require(configText.Contains("--cookies '" + selected + "'"), "Valid selection did not reach provider configuration");
+                }
+            }
+            using (Form form = (Form)New("youtube_dl_gui.frmAuthentication", picker, warn)) {
+                var text = (Control)Field(form, "txtCookiesFile");
+                var username = (Control)Field(form, "txtUsername");
+                username.Text = "sentinel";
+                string missing = Path.Combine(root, "does not exist.txt");
+                text.Text = missing;
+                Call(form.GetType(), form, "btnAuthBeginDownload_Click", form, EventArgs.Empty);
+                Equal(DialogResult.None, form.DialogResult);
+                Equal(missing, text.Text);
+                Equal("sentinel", username.Text);
+                Equal(null, Get(form, "Authentication"));
+                Require(warning != null && warning.Contains("cannot be read"), "Invalid requested cookie file was silently omitted");
+                warning = null;
+                text.Text = manual;
+                using (FileStream locked = new FileStream(manual, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+                    Call(form.GetType(), form, "btnAuthBeginDownload_Click", form, EventArgs.Empty);
+                    Equal(DialogResult.None, form.DialogResult);
+                    Equal(manual, text.Text);
+                    Equal("sentinel", username.Text);
+                    Require(warning != null, "Unreadable cookie file was silently omitted");
+                }
+                Call(form.GetType(), form, "btnAuthBeginDownload_Click", form, EventArgs.Empty);
+                Equal(DialogResult.OK, form.DialogResult);
+                Equal(manual, Get(Get(form, "Authentication"), "CookiesFile"));
+            }
+            using (Form form = (Form)New("youtube_dl_gui.frmAuthentication", picker, warn)) {
+                warning = null;
+                Call(form.GetType(), form, "btnAuthBeginDownload_Click", form, EventArgs.Empty);
+                Equal(DialogResult.OK, form.DialogResult);
+                Equal(null, Get(Get(form, "Authentication"), "CookiesFile"));
+                Equal(null, warning);
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void ArbitraryFileImportIsAtomic() {
         string path = Path.Combine(Environment.CurrentDirectory, "batch-import.txt");
         File.WriteAllText(path, "https://example.invalid/one\r\nhttps://example.invalid/two\r\n");
@@ -123,6 +200,7 @@ internal static partial class AuditRegression {
         Test("E2E_O013.SecondInstanceMessageSendIsBounded", SecondInstanceMessageSendIsBounded);
         Test("E2E_O025.ArgsFileIoIsContained", ArgsFileIoIsContained);
         Test("E2E_O028.CookieHelpLinkHasAction", CookieHelpLinkHasAction);
+        Test("AUTH.CookieFileBrowseAndValidationPreserveIntent", CookieFileBrowseAndValidationPreserveIntent);
         Test("E2E_O033.ArbitraryFileImportIsAtomic", ArbitraryFileImportIsAtomic);
         Test("CURRENT_O036.ProtocolPreservesNestedUrlEncoding", ProtocolPreservesNestedUrlEncoding);
         RunRepairWave5Tests();

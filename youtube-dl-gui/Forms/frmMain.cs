@@ -196,15 +196,14 @@ public partial class frmMain : LocalizedForm {
         int CustomArgumentsIndex = Math.Max(-1, rbCustom.Checked ? cbCustomArguments.SelectedIndex : cbCustomArguments.SelectedIndex - 1);
         switch (General.SaveCustomArgs) {
             case 1:
-                if (!CustomArguments.TryWriteArgsFile(CustomArguments.YtdlArguments, out string ArgsWriteError)) {
+                if (!CustomArguments.TrySaveYtdlFileHistory(CustomArgumentsIndex, out string ArgsWriteError)) {
                     Log.Write(ArgsWriteError);
                     Log.MessageBox(ArgsWriteError);
                 }
-                Saved.CustomArgumentsIndex = CustomArgumentsIndex;
                 break;
             case 2:
                 if (!CustomArguments.SaveYtdlHistory(CustomArgumentsIndex))
-                    Log.MessageBox("The saved custom argument history is invalid and was not overwritten.");
+                    Log.MessageBox("Custom argument history is invalid or may contain credentials. Existing saved presets were not overwritten.");
                 break;
         }
 

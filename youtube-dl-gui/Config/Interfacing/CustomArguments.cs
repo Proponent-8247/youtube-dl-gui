@@ -112,12 +112,59 @@ internal static class CustomArguments {
         return [];
     }
 
+    // Custom argument syntax is intentionally open ended. This conservative
+    // heuristic refuses entire likely credential-bearing presets, never
+    // rewrites the arguments used to execute a download or conversion.
+    internal static bool MayContainCredentials(string value) {
+        foreach (string marker in new[] {
+            "--username", "--password", "--video-password", "--ap-username",
+            "--ap-password", "--twofactor", "--cookies", "--netrc",
+            "--add-header", "--http-headers", "--proxy", "--extractor-args",
+            "--downloader-args", "--client-certificate", "-headers", "-cookies",
+            "-http_proxy", "authorization:", "cookie:", "x-api-key:",
+            "access_token=", "access-token=", "api_key=", "apikey=",
+            "token=", "signature=", "sig=", "password=", "secret="
+        }) {
+            if (value.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+        }
+        if (System.Text.RegularExpressions.Regex.IsMatch(value, @"(?:^|\s|[""'])-(?:u|p|2)(?:$|\s|=|[""'])",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant)) return true;
+        return System.Text.RegularExpressions.Regex.IsMatch(value, @"://[^\s/]+@",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
+
+    internal static bool CanPersistCustomValue(string value) {
+        if (General.SaveCustomArgs is not (1 or 2)) return false;
+        if (!MayContainCredentials(value)) return true;
+        Log.Write("A custom argument preset may contain credentials. It was kept for this session and not saved to disk.");
+        return false;
+    }
+
+    private static bool CanPersistHistory(IEnumerable<string> values) =>
+        General.SaveCustomArgs is 1 or 2 && values.All(CanPersistCustomValue);
+
+    internal static bool TrySaveYtdlFileHistory(int index, out string error) {
+        error = string.Empty;
+        if (General.SaveCustomArgs != 1) return true;
+        string[] values = NormalizeHistory(YtdlArguments);
+        if (!CanPersistHistory(values)) {
+            error = "Custom argument history may contain credentials and was not saved. Existing args.txt was preserved.";
+            return false;
+        }
+        string? selected = index >= 0 && index < YtdlArguments.Count ? YtdlArguments[index] : null;
+        if (!TryWriteArgsFile(values, out error)) return false;
+        Saved.CustomArgumentsIndex = selected is null ? -1 : Array.IndexOf(values, selected);
+        return true;
+    }
+
     internal static bool SaveYtdlHistory(int index) {
+        if (General.SaveCustomArgs != 2) return true;
         if (!TryDecodeHistory(Saved.DownloadCustomArguments, out _)) {
             Log.Write("Invalid encoded custom argument history was preserved; back up and repair the saved value before saving.");
             return false;
         }
         string[] values = NormalizeHistory(YtdlArguments);
+        if (!CanPersistHistory(values)) return false;
         string? selected = index >= 0 && index < YtdlArguments.Count ? YtdlArguments[index] : null;
         Saved.DownloadCustomArguments = EncodeHistory(values);
         Saved.CustomArgumentsIndex = selected is null ? -1 : Array.IndexOf(values, selected);
@@ -182,10 +229,12 @@ internal static class CustomArguments {
     /// </param>
     public static void AddFfmpegArgument(string Arg, bool SetAsLastUsed) {
         if (!FfmpegArguments.Contains(Arg)) {
-            if (TryDecodeHistory(Saved.ConvertCustomArguments, out _))
-                Saved.ConvertCustomArguments = EncodeHistory(FfmpegArguments.Concat(new[] { Arg }));
-            else
-                Log.Write("Invalid encoded converter history was preserved; back up and repair the saved value before saving.");
+            if (General.SaveCustomArgs is 1 or 2) {
+                if (!TryDecodeHistory(Saved.ConvertCustomArguments, out _))
+                    Log.Write("Invalid encoded converter history was preserved; back up and repair the saved value before saving.");
+                else if (CanPersistHistory(FfmpegArguments.Concat(new[] { Arg })))
+                    Saved.ConvertCustomArguments = EncodeHistory(FfmpegArguments.Concat(new[] { Arg }));
+            }
             FfmpegArguments.Add(Arg);
         }
 

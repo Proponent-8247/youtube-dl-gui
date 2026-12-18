@@ -111,7 +111,8 @@ internal static class Batch {
         get => fCustomArguments;
         set {
             if (fCustomArguments != value) {
-                IniProvider.Write(value, ConfigName, nameof(CustomArguments));
+                if (youtube_dl_gui.CustomArguments.CanPersistCustomValue(value))
+                    IniProvider.Write(value, ConfigName, nameof(CustomArguments));
                 fCustomArguments = value;
             }
         }

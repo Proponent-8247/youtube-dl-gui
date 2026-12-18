@@ -102,7 +102,8 @@ internal static class Saved {
         get => fconvertCustom;
         set {
             if (fconvertCustom != value) {
-                IniProvider.Write(value, ConfigName, nameof(convertCustom));
+                if (CustomArguments.CanPersistCustomValue(value))
+                    IniProvider.Write(value, ConfigName, nameof(convertCustom));
                 fconvertCustom = value;
             }
         }

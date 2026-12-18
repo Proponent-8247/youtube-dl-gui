@@ -14,7 +14,8 @@ internal static class General {
         fDownloadBetaVersions = IniProvider.Read(DownloadBetaVersions, false, ConfigName);
         fHoverOverURLTextBoxToPaste = IniProvider.Read(HoverOverURLTextBoxToPaste, true, ConfigName);
         fClearURLOnDownload = IniProvider.Read(ClearURLOnDownload, false, ConfigName);
-        fSaveCustomArgs = IniProvider.Read(SaveCustomArgs, 2, ConfigName);
+        fSaveCustomArgs = IniProvider.Read(SaveCustomArgs, 0, ConfigName);
+        if (fSaveCustomArgs is < 0 or > 2) fSaveCustomArgs = 0;
         fClearClipboardOnDownload = IniProvider.Read(ClearClipboardOnDownload, false, ConfigName);
         fextensionsName = IniProvider.Read(extensionsName, string.Empty, ConfigName);
         fextensionsShort = IniProvider.Read(extensionsShort, string.Empty, ConfigName);

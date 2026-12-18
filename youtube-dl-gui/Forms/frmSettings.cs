@@ -156,9 +156,9 @@ public partial class frmSettings : LocalizedForm {
         rbSettingsGeneralCustomArgumentsDontSave.Text = Language.rbSettingsGeneralCustomArgumentsDontSave;
         tipSettings.SetToolTip(rbSettingsGeneralCustomArgumentsDontSave, Language.rbSettingsGeneralCustomArgumentsDontSaveHint);
         rbSettingsGeneralCustomArgumentsSaveAsArgsText.Text = Language.rbSettingsGeneralCustomArgumentsSaveAsArgsText;
-        tipSettings.SetToolTip(rbSettingsGeneralCustomArgumentsSaveAsArgsText, Language.rbSettingsGeneralCustomArgumentsSaveAsArgsTextHint);
+        tipSettings.SetToolTip(rbSettingsGeneralCustomArgumentsSaveAsArgsText, Language.rbSettingsGeneralCustomArgumentsSaveAsArgsTextHint + " Unencrypted; custom arguments may contain credentials.");
         rbSettingsGeneralCustomArgumentsSaveInSettings.Text = Language.rbSettingsGeneralCustomArgumentsSaveInSettings;
-        tipSettings.SetToolTip(rbSettingsGeneralCustomArgumentsSaveInSettings, Language.rbSettingsGeneralCustomArgumentsSaveInSettingsHint);
+        tipSettings.SetToolTip(rbSettingsGeneralCustomArgumentsSaveInSettings, Language.rbSettingsGeneralCustomArgumentsSaveInSettingsHint + " Unencrypted; custom arguments may contain credentials.");
 
         lbSettingsDownloadsDownloadPath.Text = Language.lbSettingsDownloadsDownloadPath;
         tipSettings.SetToolTip(lbSettingsDownloadsDownloadPath, Language.lbSettingsDownloadsDownloadPathHint);
@@ -715,6 +715,17 @@ public partial class frmSettings : LocalizedForm {
             if (answer != DialogResult.Yes) {
                 tcMain.SelectedTab = tabSettingsDownloads;
                 txtSettingsDownloadsFileNameSchema.Focus();
+                return;
+            }
+        }
+        int requestedPersistence = rbSettingsGeneralCustomArgumentsSaveAsArgsText.Checked ? 1 :
+            rbSettingsGeneralCustomArgumentsSaveInSettings.Checked ? 2 : 0;
+        if (requestedPersistence != 0 && requestedPersistence != General.SaveCustomArgs) {
+            DialogResult consent = HistoryPrompt(
+                "Saving custom arguments stores unencrypted presets on disk. They may contain passwords, authorization headers, signed URLs or other secrets. Known credential-bearing options are refused, but no automatic check can detect every secret. Do not store secrets in presets. This also enables converter and batch custom argument persistence. Existing files are not automatically erased when saving is disabled. Enable unencrypted persistence?",
+                "Custom argument persistence", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (consent != DialogResult.Yes) {
+                tcMain.SelectedTab = tabSettingsGeneral;
                 return;
             }
         }

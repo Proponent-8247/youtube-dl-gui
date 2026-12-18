@@ -369,8 +369,8 @@ internal static partial class AuditRegression {
                     (int.Parse(digits, CultureInfo.InvariantCulture) >= 720 ? "[fps<=32]" : "");
                 string normal = (string)Call(formats, null, "GetVideoQualityArgs", Enum.Parse(quality, name));
                 string muted = (string)Call(formats, null, "GetVideoQualityArgsNoSound", Enum.Parse(quality, name));
-                Equal("-f " + Escape("bestvideo" + cap + fps + "+bestaudio/best" + cap + fps), normal);
-                Equal("-f " + Escape("bestvideo" + cap + fps), muted);
+                Equal("-f \"bestvideo" + cap + fps + "+bestaudio/best" + cap + fps + "\"", normal);
+                Equal("-f \"bestvideo" + cap + fps + "\"", muted);
                 using (IDisposable request = (IDisposable)Download("https://example.invalid/video")) {
                     Set(request.GetType(), request, "VideoQuality", Enum.Parse(quality, name));
                     Set(request.GetType(), request, "SkipAudioForVideos", false);
@@ -379,8 +379,8 @@ internal static partial class AuditRegression {
                     Require(Generate(request).Contains(muted), "Standard no-sound arguments lost capped selector " + name);
                 }
             }
-            Equal("-f " + Escape("bestvideo+bestaudio/best"), Call(formats, null, "GetVideoQualityArgs", Enum.Parse(quality, "best")));
-            Equal("-f " + Escape("bestvideo"), Call(formats, null, "GetVideoQualityArgsNoSound", Enum.Parse(quality, "best")));
+            Equal("-f \"bestvideo+bestaudio/best\"", Call(formats, null, "GetVideoQualityArgs", Enum.Parse(quality, "best")));
+            Equal("-f \"bestvideo\"", Call(formats, null, "GetVideoQualityArgsNoSound", Enum.Parse(quality, "best")));
         });
         Test("Archive.YouTubeVideoExtractionSharesValidation", () => {
             Type helper = T("youtube_dl_gui.DownloadHelper");

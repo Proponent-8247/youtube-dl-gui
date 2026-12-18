@@ -364,7 +364,7 @@ internal static partial class AuditRegression {
             Type saved = T("youtube_dl_gui.Saved");
             Type audioQuality = T("youtube_dl_gui.AudioVBRQualityType");
             Type downloadType = T("youtube_dl_gui.DownloadType");
-            int originalQuality = (int)Get(saved, "AudioVBRQuality");
+            int originalQuality = StaticInt(saved, "AudioVBRQuality");
             try {
                 using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
                     foreach (int provider in new[] { 0, 1, 2, 3 }) {
@@ -372,7 +372,7 @@ internal static partial class AuditRegression {
                         foreach (int q in Enumerable.Range(0, 11).Concat(new[] { -1, -42, 11, int.MaxValue })) {
                             int expected = q < 0 || q > 10 ? 0 : q == 10 && provider >= 2 ? 9 : q;
                             Set(saved, null, "AudioVBRQuality", q);
-                            Equal(q >= 0 && q <= 10 ? q : 0, Get(saved, "AudioVBRQuality"));
+                            Equal(q >= 0 && q <= 10 ? q : 0, StaticInt(saved, "AudioVBRQuality"));
                             foreach (bool batch in new[] { false, true }) {
                                 using (IDisposable standard = (IDisposable)NewProviderBoundaryDownloader(false)) {
                                     Type type = standard.GetType();
@@ -400,7 +400,16 @@ internal static partial class AuditRegression {
                                 }
                             }
                         }
-                        string[] remuxTargets = (string[])Get(formats, "ExtendedVideoFormats");
+                        using (Form form = (Form)New("youtube_dl_gui.frmExtendedDownloader")) {
+                            RadioButton video = (RadioButton)Field(form, "rbVideo");
+                            video.Checked = true;
+                            Call(form.GetType(), form, "UpdateRemuxAvailability");
+                            // A non-shown form has inherited Enabled=false; the label and
+                            // capability check verify the actual control configuration.
+                            Label label = (Label)Field(form, "lbVideoRemux");
+                            Equal(provider >= 2, label.Text.Contains("yt-dlp only"));
+                        }
+                        string[] remuxTargets = (string[])formats.GetProperty("ExtendedVideoFormats", All).GetValue(null, null);
                         foreach (bool batch in new[] { false, true }) {
                             for (int index = 0; index <= remuxTargets.Length; index++) {
                                 using (IDisposable request = (IDisposable)NewProviderBoundaryDownloader(true)) {

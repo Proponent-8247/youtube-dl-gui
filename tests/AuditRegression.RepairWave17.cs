@@ -400,6 +400,7 @@ internal static partial class AuditRegression {
         Test("RELEASE.ReleaseZipIgnoresWorkingTreeTimestamps", ReleaseZipIgnoresWorkingTreeTimestamps);
         Test("SECURITY.ReleaseCandidateRejectsUndeclaredArtifactsAndDigestDrift", ReleaseCandidateRejectsUndeclaredArtifactsAndDigestDrift);
         Test("SECURITY.ProviderProxySettingCannotInjectArguments", ProviderProxySettingCannotInjectArguments);
+        Test("CONFIG.IniValuesRoundTripWithoutTruncation", IniValuesRoundTripWithoutTruncation);
         Test("SECURITY.ProviderSubtitleFormatCannotInjectArguments", ProviderSubtitleFormatCannotInjectArguments);
         Test("SECURITY.ProviderSelectionFieldsCannotInjectOptions", ProviderSelectionFieldsCannotInjectOptions);
         Test("SECURITY.UpdatesNeverTargetDiscoveredExternalTools", UpdatesNeverTargetDiscoveredExternalTools);

@@ -9,16 +9,28 @@ using System.Text;
 [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "<Pending>")]
 internal static class IniProvider {
     private const string EmptyString = "${empty_key_value}$";
+    private const int MaxReadCapacity = 1024 * 1024;
     public static readonly string IniPath = Environment.CurrentDirectory + "\\youtube-dl-gui.ini";
 
     private static bool InternalKeyExists(string Key, [NotNullWhen(true)] out string? Value, string? Section = null) {
-        StringBuilder ReadValue = new(65535);
-        NativeMethods.GetPrivateProfileString(Section ?? Language.ApplicationName, Key, EmptyString, ReadValue, ReadValue.Capacity, IniPath);
-        Value = ReadValue.ToString();
+        int capacity = 1024;
+        while (true) {
+            StringBuilder readValue = new(capacity);
+            int count = NativeMethods.GetPrivateProfileString(Section ?? Language.ApplicationName, Key, EmptyString, readValue, capacity, IniPath);
+            if (count < capacity - 1) {
+                Value = readValue.ToString();
+                break;
+            }
+            if (capacity == MaxReadCapacity)
+                throw new System.IO.IOException($"INI key {Key} exceeds the supported value length.");
+            capacity = Math.Min(capacity * 2, MaxReadCapacity);
+        }
         Value = Value != EmptyString && !Value.IsNullEmptyWhitespace() ? Value : null;
         return Value is not null;
     }
     private static string InternalWriteString(string Key, string Value, string? Section = null) {
+        if (Value.Length >= MaxReadCapacity - 1)
+            throw new System.IO.IOException($"INI key {Key} exceeds the supported value length.");
         if (NativeMethods.WritePrivateProfileString(Section ?? Language.ApplicationName, Key, Value, IniPath) == 0) {
             throw new System.IO.IOException($"Unable to write INI key {Key} to {IniPath}.");
         }

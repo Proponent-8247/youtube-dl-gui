@@ -212,6 +212,28 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void IniValuesRoundTripWithoutTruncation() {
+        Type ini = T("youtube_dl_gui.IniProvider");
+        string section = "AuditLongValue";
+        MethodInfo write = ini.GetMethods(All).Single(m => m.Name == "Write" && m.GetParameters()[0].ParameterType == typeof(string));
+        MethodInfo read = ini.GetMethods(All).Single(m => m.Name == "Read" && m.GetParameters()[0].ParameterType == typeof(string));
+        Action<string, string> put = (key, value) => {
+            try { write.Invoke(null, new object[] { value, section, key }); }
+            catch (TargetInvocationException e) { throw e.InnerException; }
+        };
+        Func<string, string> get = key => (string)read.Invoke(null, new object[] { "", "default", section, key });
+        string large = string.Concat(Enumerable.Repeat("--match-title a|b ", 5000)) + "--final-option";
+        put("Long", large);
+        Equal(large, get("Long"));
+        put("Short", "ordinary");
+        Equal("ordinary", get("Short"));
+        put("Empty", "");
+        Equal("default", get("Empty"));
+        Equal("default", get("Missing"));
+        Throws<IOException>(() => put("Short", new string('x', 1024 * 1024 - 1)));
+        Equal("ordinary", get("Short"));
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);

@@ -170,7 +170,7 @@ internal static class Formats {
     internal static int GetVbrQuality(int quality, int provider) {
         int normalized = NormalizeVbrQuality(quality);
         // youtube-dl interprets 10 as a bitrate, not VBR quality.
-        return normalized == 10 && !SupportsVideoRemux(provider) ? 9 : normalized;
+        return normalized == 10 && provider != (int)GitID.YtDlp && provider != (int)GitID.YtDlpNightly ? 9 : normalized;
     }
     #endregion
 

@@ -16,7 +16,7 @@ internal static class Saved {
         faudioQuality = IniProvider.Read(audioQuality, 0, ConfigName);
         fVideoFormat = IniProvider.Read(VideoFormat, 0, ConfigName);
         fAudioFormat = IniProvider.Read(AudioFormat, 0, ConfigName);
-        fAudioVBRQuality = IniProvider.Read(AudioVBRQuality, 0, ConfigName);
+        fAudioVBRQuality = Formats.NormalizeVbrQuality(IniProvider.Read(AudioVBRQuality, 0, ConfigName));
         fBatchDownloaderLocation = IniProvider.Read(BatchDownloaderLocation, Point.Invalid, ConfigName);
         fBatchConverterLocation = IniProvider.Read(BatchConverterLocation, Point.Invalid, ConfigName);
         fMainFormSize = IniProvider.Read(MainFormSize, Size.Empty, ConfigName);
@@ -156,6 +156,7 @@ internal static class Saved {
     public static int AudioVBRQuality {
         get => fAudioVBRQuality;
         set {
+            value = Formats.NormalizeVbrQuality(value);
             if (fAudioVBRQuality != value) {
                 IniProvider.Write(value, ConfigName, nameof(AudioVBRQuality));
                 fAudioVBRQuality = value;

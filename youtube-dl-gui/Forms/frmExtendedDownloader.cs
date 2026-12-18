@@ -265,7 +265,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
 
         lbSchema.Text = Language.lbSettingsDownloadsFileNameSchema;
         lbVideoEncoder.Text = Language.GenericVideo;
-        lbVideoRemux.Text = Language.lbVideoRemux;
+        lbVideoRemux.Text = Formats.SupportsVideoRemux(Downloads.YtdlType) ? Language.lbVideoRemux : "Remux (yt-dlp only)";
         lbAudioEncoder.Text = Language.GenericAudio;
         chkVideoSeparateAudio.Text = Language.chkExtendedDownloaderVideoSeparateAudio;
         chkVideoDownloadAudio.Text = Language.GenericSound;
@@ -1523,6 +1523,17 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
         }
     }
 
+    private void UpdateRemuxAvailability() {
+        bool supported = Formats.SupportsVideoRemux(Downloads.YtdlType);
+        cbVideoRemux.Enabled = rbVideo.Checked && supported;
+        lbVideoRemux.Text = supported ? Language.lbVideoRemux : "Remux (yt-dlp only)";
+    }
+
+    protected override void OnActivated(EventArgs e) {
+        base.OnActivated(e);
+        UpdateRemuxAvailability();
+    }
+
     private void rbVideo_CheckedChanged(object sender, EventArgs e) {
         if (!rbVideo.Checked) {
             return;
@@ -1534,7 +1545,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
 
         lvVideoFormats.Enabled = true;
         lvUnknownFormats.Enabled = lvUnknownFormats.Items.Count > 1;
-        cbVideoRemux.Enabled = true;
+        UpdateRemuxAvailability();
         cbVideoEncoders.Enabled = true;
         chkVideoDownloadAudio.Enabled = true;
         lvAudioFormats.Enabled = chkAudioVBR.Enabled = chkVideoSeparateAudio.Enabled = chkVideoDownloadAudio.Checked;

@@ -514,6 +514,11 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
             Log.Write(DownloadHelper.ArchivedYoutubeProviderError);
             return false;
         }
+        if (SelectedType == DownloadType.Video && VideoRemuxIndex > 0 &&
+            !Formats.SupportsVideoRemux(Downloads.YtdlType)) {
+            Log.Write(Formats.RemuxProviderError);
+            return false;
+        }
         if (DownloadHistory.Enabled && SelectedType != DownloadType.Custom && (StartTime.HasValue || EndTime.HasValue)) {
             Log.Write("Download History cannot protect partial time-range downloads because yt-dlp's native archive identity represents the whole source. Disable Download History for intentional section/range downloads.");
             base.Arguments = null;
@@ -644,8 +649,8 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
 
                 if (AudioEncoderIndex > 0) {
                     ArgumentBuffer.Add("--extract-audio --audio-format " + Formats.ExtendedAudioFormats[AudioEncoderIndex - 1]);
-                    if (AudioVBR && VBRIndex >= 0 && VBRIndex < Formats.VbrQualities.Length) {
-                        ArgumentBuffer.Add("--audio-quality " + Formats.VbrQualities[VBRIndex]);
+                    if (AudioVBR) {
+                        ArgumentBuffer.Add("--audio-quality " + Formats.GetVbrQuality(VBRIndex, Downloads.YtdlType));
                     }
                 }
             } break;

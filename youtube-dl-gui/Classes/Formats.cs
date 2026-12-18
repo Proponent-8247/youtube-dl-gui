@@ -156,8 +156,22 @@ internal static class Formats {
     ];
 
     public static string[] VbrQualities { get; } = [
-        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10 (9 legacy)"
     ];
+
+    internal static int NormalizeVbrQuality(int quality) =>
+        quality >= 0 && quality <= 10 ? quality : 0;
+
+    internal static bool SupportsVideoRemux(int provider) =>
+        provider == (int)GitID.YtDlp || provider == (int)GitID.YtDlpNightly;
+
+    internal const string RemuxProviderError = "Remux requires yt-dlp or yt-dlp nightly.";
+
+    internal static int GetVbrQuality(int quality, int provider) {
+        int normalized = NormalizeVbrQuality(quality);
+        // youtube-dl interprets 10 as a bitrate, not VBR quality.
+        return normalized == 10 && !SupportsVideoRemux(provider) ? 9 : normalized;
+    }
     #endregion
 
     // Could this be replaced with video formats? Because they could contain video, but don't necessarily need to.

@@ -359,6 +359,71 @@ internal static partial class AuditRegression {
             Equal("https://api.github.com/repos/Proponent-8247/youtube-dl-gui/releases", Call(links, null, "GetApplicationReleaseMetadataUrl", true));
             Equal("https://github.com/Proponent-8247/youtube-dl-gui/releases", links.GetField("ApplicationReleasesUrl", All).GetValue(null));
         });
+        Test("ProviderFormats.AudioQualityAndRemuxRespectProvider", () => {
+            Type formats = T("youtube_dl_gui.Formats");
+            Type saved = T("youtube_dl_gui.Saved");
+            Type audioQuality = T("youtube_dl_gui.AudioVBRQualityType");
+            Type downloadType = T("youtube_dl_gui.DownloadType");
+            int originalQuality = (int)Get(saved, "AudioVBRQuality");
+            try {
+                using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+                    foreach (int provider in new[] { 0, 1, 2, 3 }) {
+                        Set(fixture.Downloads, null, "YtdlType", provider);
+                        foreach (int q in Enumerable.Range(0, 11).Concat(new[] { -1, -42, 11, int.MaxValue })) {
+                            int expected = q < 0 || q > 10 ? 0 : q == 10 && provider >= 2 ? 9 : q;
+                            Set(saved, null, "AudioVBRQuality", q);
+                            Equal(q >= 0 && q <= 10 ? q : 0, Get(saved, "AudioVBRQuality"));
+                            foreach (bool batch in new[] { false, true }) {
+                                using (IDisposable standard = (IDisposable)NewProviderBoundaryDownloader(false)) {
+                                    Type type = standard.GetType();
+                                    Set(type, standard, "Type", Enum.Parse(downloadType, "Audio"));
+                                    Set(type, standard, "UseVBR", true);
+                                    Set(type, standard, "AudioVBRQuality", Enum.ToObject(audioQuality, q));
+                                    Set(type, standard, "BatchDownload", batch);
+                                    Set(type, standard, "BatchTime", "test-batch");
+                                    Require(Generate(standard).Contains("--audio-quality " + expected + " "), "Invalid standard VBR: " + provider + "/" + q);
+                                }
+                                using (IDisposable extended = (IDisposable)NewProviderBoundaryDownloader(true)) {
+                                    Type type = extended.GetType();
+                                    Set(type, extended, "SelectedType", Enum.Parse(downloadType, "Audio"));
+                                    object format = New("youtube_dl_gui.YoutubeDlSubdata+Format");
+                                    Set(format.GetType(), format, "Identifier", "140");
+                                    Set(format.GetType(), format, "Extension", "m4a");
+                                    Set(type, extended, "SelectedAudioItem", new ListViewItem { Tag = format });
+                                    Set(type, extended, "AudioEncoderIndex", 1);
+                                    Set(type, extended, "AudioVBR", true);
+                                    Set(type, extended, "VBRIndex", q);
+                                    Set(type, extended, "BatchDownloadItem", batch);
+                                    Set(type, extended, "BatchDownloadTime", "test-batch");
+                                    Require(ProviderBoundaryGenerate(extended, true), "Extended VBR generation failed");
+                                    Require(((string)Get(extended, "Arguments")).Contains("--audio-quality " + expected + " "), "Invalid extended VBR: " + provider + "/" + q);
+                                }
+                            }
+                        }
+                        string[] remuxTargets = (string[])Get(formats, "ExtendedVideoFormats");
+                        foreach (bool batch in new[] { false, true }) {
+                            for (int index = 0; index <= remuxTargets.Length; index++) {
+                                using (IDisposable request = (IDisposable)NewProviderBoundaryDownloader(true)) {
+                                    Type type = request.GetType();
+                                    Set(type, request, "VideoRemuxIndex", index);
+                                    Set(type, request, "BatchDownloadItem", batch);
+                                    Set(type, request, "BatchDownloadTime", "test-batch");
+                                    bool allowed = index == 0 || provider < 2;
+                                    Equal(allowed, ProviderBoundaryGenerate(request, true));
+                                    if (allowed) {
+                                        string args = (string)Get(request, "Arguments");
+                                        Equal(index > 0, args.Contains("--remux-video "));
+                                        if (index > 0) Require(args.Contains("--remux-video " + remuxTargets[index - 1]), "Wrong remux target");
+                                    }
+                                    else Equal(null, Get(request, "Arguments"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            finally { Set(saved, null, "AudioVBRQuality", originalQuality); }
+        });
         Test("ProviderFormats.CappedPresetsCannotFallBackAboveRequestedResolution", () => {
             Type formats = T("youtube_dl_gui.Formats");
             Type quality = T("youtube_dl_gui.VideoQualityType");

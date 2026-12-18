@@ -255,16 +255,12 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
                 ArgumentsBuffer.Add(Formats.GetVideoRecodeInfo(VideoFormat, SupportsRemux));
             } break;
             case DownloadType.Audio: {
-                if (AudioCBRQuality == AudioCBRQualityType.best || AudioVBRQuality == AudioVBRQualityType.q0) {
-                    ArgumentsBuffer.Add("--extract-audio --audio-quality 0");
+                if (UseVBR) {
+                    ArgumentsBuffer.Add($"--extract-audio --audio-quality {Formats.GetVbrQuality((int)AudioVBRQuality, Downloads.YtdlType)}");
                 }
                 else {
-                    if (UseVBR) {
-                        ArgumentsBuffer.Add($"--extract-audio --audio-quality {(int)AudioVBRQuality}");
-                    }
-                    else {
-                        ArgumentsBuffer.Add($"--extract-audio --audio-quality {Formats.GetAudioQuality(AudioCBRQuality)}");
-                    }
+                    string quality = Formats.GetAudioQuality(AudioCBRQuality);
+                    ArgumentsBuffer.Add($"--extract-audio --audio-quality {(quality == "best" ? "0" : quality)}");
                 }
 
                 if (AudioFormat == AudioFormatType.best) {

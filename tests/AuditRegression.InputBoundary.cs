@@ -315,6 +315,60 @@ internal static partial class AuditRegression {
             Equal("https://api.github.com/repos/Proponent-8247/youtube-dl-gui/releases", Call(links, null, "GetApplicationReleaseMetadataUrl", true));
             Equal("https://github.com/Proponent-8247/youtube-dl-gui/releases", links.GetField("ApplicationReleasesUrl", All).GetValue(null));
         });
+        Test("Archive.YouTubeVideoExtractionSharesValidation", () => {
+            Type helper = T("youtube_dl_gui.DownloadHelper");
+            const string id = "AbCdE_123-4";
+            foreach (string url in new[] {
+                id, "youtube.com/watch?v=" + id, "https://www.youtube.com/watch?v=" + id + "&t=25",
+                "https://m.youtube.com/watch?list=example&v=" + id + "#fragment",
+                "https://youtu.be/" + id + "?si=example", "http://www.youtu.be/" + id,
+                "https://www.youtube.com/shorts/" + id, "https://youtube.com/live/" + id,
+                "https://youtube.com/embed/" + id
+            }) {
+                Equal(true, Call(helper, null, "IsYoutubeLink", url));
+                Equal(id, Call(helper, null, "GetYoutubeVideoKey", url));
+            }
+            foreach (string url in new[] {
+                "", id + "x", id.Substring(1), id + "\n",
+                "https://youtube.com/watch?list=example",
+                "https://youtube.com/channel/" + id,
+                "https://youtube.com/watch?v=" + id + "x",
+                "https://youtube.com/watch?v=" + id + "&v=ZYXWVUTSRQP",
+                "https://youtube.com/watch?v=" + id + "&%76=" + id,
+                "https://youtu.be/" + id + "/extra",
+                "https://youtube.com.example.invalid/watch?v=" + id,
+                "https://youtube.com@example.invalid/watch?v=" + id,
+                "https://user@youtube.com/watch?v=" + id,
+                "https://youtube.com:1234/watch?v=" + id,
+                "ftp://youtube.com/watch?v=" + id
+            }) {
+                Equal(false, Call(helper, null, "IsYoutubeLink", url));
+                Equal(null, Call(helper, null, "GetYoutubeVideoKey", url));
+            }
+        });
+        Test("Progress.CompletionHasNoEta", () => {
+            Type helper = T("youtube_dl_gui.DownloadHelper");
+            foreach (string progress in new[] {
+                "100% of 10MiB in 00:09", "100.0% of 10MiB in 00:09 at 1MiB/s",
+                "100%", "100% of 10MiB", "100% in 00:09",
+                "100% at 1MiB/s", "100% of 10MiB at 1MiB/s"
+            }) {
+                object[] args = { ("[download] " + progress).Split(' '), 12f, "stale" };
+                Equal(progress, Call(helper, null, "GetTransferData", args));
+                Equal(100f, args[1]);
+                Equal("", args[2]);
+            }
+            object[] estimate = { "[download] 20% of ~ 10MiB at 1MiB/s ETA 00:08".Split(' '), 0f, "" };
+            Equal("20% of ~10MiB @ 1MiB/s", Call(helper, null, "GetTransferData", estimate));
+            Equal(20f, estimate[1]);
+            Equal("00:08", estimate[2]);
+            object[] active = { "[download] 100% of 10MiB at 1MiB/s ETA 00:00".Split(' '), 0f, "" };
+            Equal("100% of 10MiB @ 1MiB/s", Call(helper, null, "GetTransferData", active));
+            Equal("00:00", active[2]);
+            object[] malformed = { "[download] 100% of".Split(' '), 27f, "" };
+            Equal("Could not parse line", Call(helper, null, "GetTransferData", malformed));
+            Equal(27f, malformed[1]);
+        });
         Test("Progress.MalformedRowsCannotThrow", () => {
             foreach (string percent in new[] { null, "", "%", "NaN%", "Infinity%", "1.0%", "12345678900000%", "0,5%" }) {
                 for (int length = 0; length <= 12; length++) {

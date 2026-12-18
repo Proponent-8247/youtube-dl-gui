@@ -198,10 +198,30 @@ public static class DownloadHelper {
             || float.IsInfinity(ParsedPercentage)) {
             return "Could not parse line";
         }
+        // A completed transfer may omit size, elapsed time, or speed. An
+        // elapsed duration is not an ETA, and completion is not postprocessing success.
+        if (ParsedPercentage == 100f && !LineParts.Contains("ETA")) {
+            int cursor = 2;
+            string description = LineParts[1];
+            foreach (string label in new[] { "of", "in", "at" }) {
+                if (cursor < LineParts.Length && LineParts[cursor] == label) {
+                    if (++cursor >= LineParts.Length || string.IsNullOrWhiteSpace(LineParts[cursor]) ||
+                        LineParts[cursor] == "of" || LineParts[cursor] == "in" || LineParts[cursor] == "at") {
+                        return "Could not parse line";
+                    }
+                    description += $" {label} {LineParts[cursor++]}";
+                }
+            }
+            if (cursor != LineParts.Length) return "Could not parse line";
+            Percentage = 100f;
+            Eta = string.Empty;
+            return description;
+        }
+
         ParsedPercentage = Math.Max(0f, Math.Min(100f, ParsedPercentage));
 
         if (LineParts.Length > 3 && LineParts[3] == "~") {
-            if (LineParts.Length <= 8) {
+            if (LineParts.Length <= 8 || LineParts[2] != "of" || LineParts[5] != "at" || LineParts[7] != "ETA") {
                 return "Could not parse line";
             }
 
@@ -210,7 +230,7 @@ public static class DownloadHelper {
             return $"{LineParts[1]} of ~{LineParts[4]} @ {LineParts[6]}";
         }
 
-        if (LineParts.Length <= 7) {
+        if (LineParts.Length <= 7 || LineParts[2] != "of" || LineParts[4] != "at" || LineParts[6] != "ETA") {
             return "Could not parse line";
         }
 
@@ -219,42 +239,45 @@ public static class DownloadHelper {
         return $"{LineParts[1]} of {LineParts[3]} @ {LineParts[5]}";
     }
 
-    public static bool IsYoutubeKey([NotNullWhen(true)] string? key) {
-        if (key.IsNullEmptyWhitespace()) {
-            return false;
-        }
-        return Regex.IsMatch(key, "^[a-zA-Z0-9-_]{11}$");
-    }
+    public static bool IsYoutubeKey([NotNullWhen(true)] string? key) =>
+        key is not null && Regex.IsMatch(key, @"\A[a-zA-Z0-9_-]{11}\z");
 
-    public static bool IsYoutubeLink(string url) =>
-        IsYoutubeKey(url) || Regex.IsMatch(
-            url,
-            @"^(?:(?:https?://)?(?:(?:www|m)\.)?youtube\.com/watch\?v=|(?:https?://)?(?:(?:www|m)\.)?youtu\.be/)[a-zA-Z0-9_-]{11}(?:[?&#].*)?$",
-            RegexOptions.IgnoreCase);
+    public static bool IsYoutubeLink(string url) => GetYoutubeVideoKey(url) is not null;
 
+    // Every archive entry point uses the same validator/extractor. Never
+    // truncate arbitrary input to eleven characters or trust a host prefix.
     public static string? GetYoutubeVideoKey(string URL) {
-        if (URL.StartsWith("http://",  StringComparison.InvariantCultureIgnoreCase)) {
-            URL = URL[7..];
-        }
-        else if (URL.StartsWith("https://", StringComparison.InvariantCultureIgnoreCase)) {
-            URL = URL[8..];
-        }
+        if (IsYoutubeKey(URL)) return URL;
+        if (string.IsNullOrWhiteSpace(URL) || URL.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) ||
+            URL.Contains('\\')) return null;
+        string input = URL.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            URL.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? URL : "https://" + URL;
+        if (!Uri.TryCreate(input, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0) return null;
 
-        if (URL.StartsWith("www.", StringComparison.InvariantCultureIgnoreCase) || URL.StartsWith("m.", StringComparison.InvariantCultureIgnoreCase)) {
-            URL = URL.StartsWith("m.", StringComparison.InvariantCultureIgnoreCase) ? URL[2..] : URL[4..];
+        string host = uri.IdnHost.ToLowerInvariant();
+        string[] segments = uri.AbsolutePath.Split('/');
+        string? key = null;
+        if (host is "youtu.be" or "www.youtu.be" or "m.youtu.be") {
+            if (segments.Length == 2) key = segments[1];
         }
-
-        if (URL.StartsWith("youtube.com/watch?v=", StringComparison.InvariantCultureIgnoreCase)) {
-            URL = URL[20..];
+        else if (host is "youtube.com" or "www.youtube.com" or "m.youtube.com") {
+            if (uri.AbsolutePath == "/watch") {
+                foreach (string pair in uri.Query.TrimStart('?').Split('&')) {
+                    int equals = pair.IndexOf('=');
+                    string name = equals < 0 ? pair : pair[..equals];
+                    if (Uri.UnescapeDataString(name) != "v") continue;
+                    // A repeated v parameter is ambiguous, even if identical.
+                    if (key is not null || equals < 0) return null;
+                    key = Uri.UnescapeDataString(pair[(equals + 1)..]);
+                }
+            }
+            else if (segments.Length == 3 && segments[1] is "shorts" or "live" or "embed") {
+                key = segments[2];
+            }
         }
-        else if (URL.StartsWith("youtu.be/", StringComparison.InvariantCultureIgnoreCase)) {
-            URL = URL[9..];
-        }
-
-        if (URL.Length >= 11) {
-            URL = URL[..11];
-        }
-
-        return IsYoutubeKey(URL) ? URL : null;
+        return IsYoutubeKey(key) ? key : null;
     }
 }

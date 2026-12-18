@@ -368,8 +368,8 @@ internal partial class frmDownloader : LocalizedProcessingForm {
 
                                         if (!TryInvokeProgress(() => {
                                             if (pbStatus.Style != ProgressBarStyle.Blocks) pbStatus.Style = ProgressBarStyle.Blocks;
-                                            pbStatus.Text =
-                                                $"{DownloadHelper.GetTransferData(LineParts, ref Percentage, ref Eta) } ETA {Eta}";
+                                            string progress = DownloadHelper.GetTransferData(LineParts, ref Percentage, ref Eta);
+                                            pbStatus.Text = string.IsNullOrEmpty(Eta) ? progress : $"{progress} ETA {Eta}";
                                             pbStatus.Value = (int)Math.Floor(Percentage);
                                         })) {
                                             break;

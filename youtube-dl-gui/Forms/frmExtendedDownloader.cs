@@ -804,7 +804,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                                             Eta: ref ETA);
 
                                         pbStatus.Value = (int)Math.Floor(Percentage);
-                                        this.Text = $"ETA: {ETA} - {MediaDetails.ProgressMediaName}";
+                                        this.Text = string.IsNullOrEmpty(ETA) ? MediaDetails.ProgressMediaName : $"ETA: {ETA} - {MediaDetails.ProgressMediaName}";
                                     })) {
                                         break;
                                     }
@@ -1157,7 +1157,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                                                     Eta: ref ETA);
 
                                                 pbStatus.Value = (int)Math.Floor(Percentage);
-                                                this.Text = $"ETA: {ETA} - {MediaDetails.ProgressMediaName}";
+                                                this.Text = string.IsNullOrEmpty(ETA) ? MediaDetails.ProgressMediaName : $"ETA: {ETA} - {MediaDetails.ProgressMediaName}";
                                             })) {
                                                 break;
                                             }

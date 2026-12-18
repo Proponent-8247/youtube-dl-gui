@@ -143,6 +143,59 @@ internal static partial class AuditRegression {
         Require(redacted.IndexOf("[REDACTED]", StringComparison.Ordinal) >= 0, "Diagnostic redaction did not mark removed values");
     }
 
+    private static void ApplicationDiagnosticCallersRedactUrls() {
+        Type log = T("murrty.logging.Log");
+        Type program = T("youtube_dl_gui.Program");
+        Type downloads = T("youtube_dl_gui.Downloads");
+        Type verification = T("youtube_dl_gui.Verification");
+        string secret = Guid.NewGuid().ToString("N");
+        string source = "https://user-" + secret + ":password-" + secret
+            + "@example.invalid/path?token=token-" + secret + "&ordinary=ok#fragment-" + secret;
+        string expected = (string)Call(log, null, "RedactDiagnosticValue", source);
+        string session = (string)log.GetProperty("SessionHistoryPath", All).GetValue(null, null);
+        object previousExtended = downloads.GetProperty("ExtendedDownloaderPreferExtendedForm", All).GetValue(null, null);
+        object previousProvider = verification.GetProperty("YoutubeDlPath", All).GetValue(null, null);
+        string previousMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
+        string previousPid = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
+        string pid = Path.Combine(Environment.CurrentDirectory, "resolver-redaction-" + secret + ".pid");
+        try {
+            Set(downloads, null, "ExtendedDownloaderPreferExtendedForm", false);
+            bool presented = false;
+            object audio = Enum.Parse(T("youtube_dl_gui.ArgumentType"), "DownloadAudio");
+            Call(program, null, "ProcessCopyDataCore", source, audio, "",
+                (Action<Form>)(form => { presented = true; form.Dispose(); }),
+                (Action<string>)(message => { throw new Exception("Unexpected archive error"); }));
+            Require(presented, "Audio IPC dispatch did not reach the real presentation boundary");
+
+            Set(verification, null, "YoutubeDlPath", Self);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "complete");
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", pid);
+            LiveExtendedWorker(form => {
+                IntPtr handle = form.Handle;
+                Call(form.GetType(), form, "QueueNewItem", source, false, false, false, null);
+                PumpUntil(() => !(bool)Field(form, "QueueResolverRunning"), 10000, "Metadata resolver did not finish");
+                Thread resolver = (Thread)Get(form, "QueueResolverThread");
+                PumpUntil(() => resolver == null || !resolver.IsAlive, 5000, "Resolver thread did not exit");
+                Require(File.Exists(pid), "Fixture provider was not launched");
+            });
+            string history = File.ReadAllText(session);
+            foreach (string prefix in new[] { "ProcessCopyData called: DownloadAudio >", "Unable to retrieve queued media details for" }) {
+                string message = Array.Find(history.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries),
+                    line => line.Contains(prefix) && line.Contains("example.invalid/path?token="));
+                Require(message != null, "Missing actual application diagnostic: " + prefix);
+                Require(message.Contains(expected), "Application diagnostic bypassed URL redaction: " + prefix);
+                Require(!message.Contains(secret), "Application diagnostic exposed userinfo, token or fragment: " + prefix);
+            }
+        }
+        finally {
+            KillFixture(pid);
+            Set(downloads, null, "ExtendedDownloaderPreferExtendedForm", previousExtended);
+            Set(verification, null, "YoutubeDlPath", previousProvider);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", previousMode);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", previousPid);
+        }
+    }
+
     private static void ExecutableTrustRecognizesAuthenticode() {
         Type trust = T("youtube_dl_gui.ExecutableTrust");
         string system = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
@@ -203,6 +256,7 @@ internal static partial class AuditRegression {
         Test("CURRENT_O016.GeneratedProviderArgumentsDoNotExposeSecrets", GeneratedProviderArgumentsDoNotExposeSecrets);
         Test("CURRENT_O016.ProviderAuthenticationConfigIsPrivateAndEphemeral", ProviderAuthenticationConfigIsPrivateAndEphemeral);
         Test("CURRENT_O017.NormalDiagnosticUrlsAreRedacted", NormalDiagnosticUrlsAreRedacted);
+        Test("SECURITY.ApplicationDiagnosticCallersRedactUrls", ApplicationDiagnosticCallersRedactUrls);
         Test("POLICY_P003.ExecutableTrustRecognizesAuthenticode", ExecutableTrustRecognizesAuthenticode);
         Test("POLICY_P005.RemoteThumbnailAlwaysUsesIsolatedDecoder", RemoteThumbnailAlwaysUsesIsolatedDecoder);
         RunRepairWave16Tests();

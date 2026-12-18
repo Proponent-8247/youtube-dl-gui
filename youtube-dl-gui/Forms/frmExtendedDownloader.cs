@@ -1960,7 +1960,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                     }
                     catch (OperationCanceledException) when (RetrievalCancellation.IsCancellationRequested) { break; }
                     catch (DownloadException ex) {
-                        Log.Write($"Unable to retrieve queued media details for \"{CurrentMedia.URL}\": {ex.Message}");
+                        Log.Write($"Unable to retrieve queued media details for \"{Log.RedactDiagnosticValue(CurrentMedia.URL)}\": {ex.Message}");
                         if (!this.IsDisposed && this.IsHandleCreated) {
                             try {
                                 this.Invoke(() => {

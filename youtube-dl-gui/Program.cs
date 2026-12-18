@@ -681,7 +681,7 @@ internal static class Program {
             return;
         }
 
-        Log.Write($"ProcessCopyData called: {Type} > {URL}");
+        Log.Write($"ProcessCopyData called: {Type} > {Log.RedactDiagnosticValue(URL)}");
 
         switch (Type) {
             case ArgumentType.DownloadVideo:

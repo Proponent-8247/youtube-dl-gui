@@ -406,7 +406,7 @@ internal static class Program {
     // Per-dispatch presentation seam: tests execute the actual routing and
     // form construction without starting a network operation.
     internal static bool CheckArgsCore(List<(ArgumentType Type, string? Data)>? args,
-        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
+        Action<Form>? presentDownload, Action<string>? reportArchiveError) {
         args ??= Arguments.ParsedArguments;
         if (args.Count > 0) {
             int PassedCount = 0;
@@ -436,7 +436,7 @@ internal static class Program {
                 }
 
                 if (Arg.Type is ArgumentType.DownloadArchived or ArgumentType.DownloadArchivedNoSound) {
-                    if (!DispatchArchiveDownload(Arg.Data, Arg.Type, presentArchive, reportArchiveError))
+                    if (!DispatchArchiveDownload(Arg.Data, Arg.Type, presentDownload, reportArchiveError))
                         PassedCount--;
                     continue;
                 }
@@ -473,7 +473,8 @@ internal static class Program {
                             NewAudio.AudioVBRQuality = (AudioVBRQualityType)Saved.AudioVBRQuality;
                         else
                             NewAudio.AudioCBRQuality = (AudioCBRQualityType)Saved.audioQuality;
-                        new frmDownloader(NewAudio).Show();
+                        Form form = new frmDownloader(NewAudio);
+                        if (presentDownload is null) form.Show(); else presentDownload(form);
                     } break;
                     case ArgumentType.DownloadCustom:
                     case ArgumentType.DownloadAuthenticateCustom: {
@@ -534,7 +535,7 @@ internal static class Program {
         ParseCopyDataCore(ref m, CustomArguments, null, null);
 
     internal static void ParseCopyDataCore(ref Message m, string CustomArguments,
-        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
+        Action<Form>? presentDownload, Action<string>? reportArchiveError) {
         if (m.LParam == IntPtr.Zero) {
             m.Result = IntPtr.Zero;
             return;
@@ -623,7 +624,7 @@ internal static class Program {
 
                     DownloadForm = new frmDownloader(Info: NewInfo);
                 }
-                DownloadForm.Show();
+                if (presentDownload is null) DownloadForm.Show(); else presentDownload(DownloadForm);
             } break;
 
             case ArgumentType.DownloadCustom:
@@ -667,7 +668,7 @@ internal static class Program {
 
             case ArgumentType.DownloadArchived:
             case ArgumentType.DownloadArchivedNoSound:
-                DispatchArchiveDownload(URL, Type, presentArchive, reportArchiveError);
+                DispatchArchiveDownload(URL, Type, presentDownload, reportArchiveError);
                 break;
         }
     }
@@ -675,7 +676,7 @@ internal static class Program {
         ProcessCopyDataCore(URL, Type, CustomArguments, null, null);
 
     internal static void ProcessCopyDataCore(string? URL, ArgumentType Type, string CustomArguments,
-        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
+        Action<Form>? presentDownload, Action<string>? reportArchiveError) {
         if (URL.IsNullEmptyWhitespace()) {
             return;
         }
@@ -753,7 +754,7 @@ internal static class Program {
 
                     DownloadForm = new frmDownloader(Info: NewInfo);
                 }
-                DownloadForm.Show();
+                if (presentDownload is null) DownloadForm.Show(); else presentDownload(DownloadForm);
             } break;
 
             case ArgumentType.DownloadCustom:
@@ -797,7 +798,7 @@ internal static class Program {
 
             case ArgumentType.DownloadArchived:
             case ArgumentType.DownloadArchivedNoSound:
-                DispatchArchiveDownload(URL, Type, presentArchive, reportArchiveError);
+                DispatchArchiveDownload(URL, Type, presentDownload, reportArchiveError);
                 break;
         }
     }

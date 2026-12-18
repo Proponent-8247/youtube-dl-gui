@@ -432,6 +432,134 @@ internal static partial class AuditRegression {
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
+    private static int RunVbrDispatchChild(string assemblyPath, int provider, int stored) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type downloads = T("youtube_dl_gui.Downloads");
+            Type saved = T("youtube_dl_gui.Saved");
+            Type program = T("youtube_dl_gui.Program");
+            Type parser = T("youtube_dl_gui.Arguments");
+            int expected = stored < 0 || stored > 10 ? 0 : stored;
+            int effective = expected == 10 && provider >= 2 ? 9 : expected;
+            Equal(expected, StaticInt(saved, "AudioVBRQuality"));
+            Equal(provider, StaticInt(downloads, "YtdlType"));
+            Require((bool)downloads.GetProperty("AudioDownloadAsVBR", All).GetValue(null, null), "VBR config not loaded");
+            Set(T("youtube_dl_gui.Verification"), null, "YoutubeDlPath", Self);
+            Set(T("youtube_dl_gui.Verification"), null, "FFmpegPath", Self);
+            int presented = 0;
+            Action<Form> present = form => {
+                using (form) {
+                    Equal("frmDownloader", form.GetType().Name);
+                    object info = Get(form, "CurrentDownload");
+                    Equal(true, Get(info, "UseVBR"));
+                    Equal(expected, Convert.ToInt32(Get(info, "AudioVBRQuality")));
+                    string args = Generate(info);
+                    Require(args.Contains("--audio-quality " + effective + " "), "Unsafe or unexpected quality generated");
+                    presented++;
+                }
+            };
+            Action<string> report = message => { throw new Exception("Unexpected error: " + message); };
+            const string source = "https://example.invalid/video";
+            foreach (string[] args in new[] { new[] { "-a", source }, new[] { "ytdlgui:a%20%22" + source + "%22" } }) {
+                object parsed = Call(parser, null, "RetrieveArguments", (object)args);
+                Equal(true, Call(program, null, "CheckArgsCore", parsed, present, report));
+            }
+            object kind = Enum.Parse(T("youtube_dl_gui.ArgumentType"), "DownloadAudio");
+            byte[] bytes = Encoding.Unicode.GetBytes(source);
+            IntPtr data = Marshal.AllocHGlobal(bytes.Length), header = IntPtr.Zero;
+            try {
+                Marshal.Copy(bytes, 0, data, bytes.Length);
+                object value = CopyHeader(Convert.ToInt64(kind), bytes.Length, data);
+                header = Marshal.AllocHGlobal(Marshal.SizeOf(value));
+                Marshal.StructureToPtr(value, header, false);
+                Message message = Message.Create(IntPtr.Zero, 0x004A, IntPtr.Zero, header);
+                Call(program, null, "ParseCopyDataCore", new object[] { message, "", present, report });
+                Call(program, null, "ProcessCopyDataCore", source, kind, "", present, report);
+            }
+            finally {
+                if (header != IntPtr.Zero) Marshal.FreeHGlobal(header);
+                Marshal.FreeHGlobal(data);
+            }
+            Equal(4, presented);
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 9; }
+    }
+
+    private static void PersistedVbrQualitySurvivesActualCliAndIpcDispatch() {
+        string root = Path.Combine(Environment.CurrentDirectory, "vbr-dispatch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            // Separate CLR process per value exercises static config loading,
+            // rather than assigning the already-normalized in-memory property.
+            foreach (int provider in new[] { 0, 2 }) {
+                foreach (int quality in Enumerable.Range(0, 11).Concat(new[] { -1, 11, int.MaxValue })) {
+                    File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                        "[Downloads]\r\nYtdlType=" + provider + "\r\nAudioDownloadAsVBR=True\r\nExtendedDownloaderPreferExtendedForm=False\r\n" +
+                        "[Saved]\r\nAudioVBRQuality=" + quality + "\r\n[DownloadHistory]\r\nEnabled=False\r\n");
+                    using (Process child = Process.Start(new ProcessStartInfo(Self,
+                        "--vbr-dispatch-child " + Escape(App.Location) + " " + provider + " " + quality) {
+                        WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                    })) {
+                        Require(WaitForHarnessChild(child, 15000), "VBR dispatch child hung");
+                        Require(child.ExitCode == 0, "VBR dispatch failed for provider=" + provider + ", stored=" + quality);
+                    }
+                }
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    private static int RunProfileRoundtripChild(string assemblyPath, string mode) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type ini = T("youtube_dl_gui.IniProvider");
+            const string section = "AuditProfileRestart";
+            string longArgument = string.Concat(Enumerable.Repeat("--match-title a|b ", 1200)) + "--end-argument";
+            string longSchema = string.Concat(Enumerable.Repeat("%(id)s.%(ext)s|", 1200)) + "%(title)s.%(ext)s";
+            object[] values = { longArgument, longSchema, "normal", true, -12345,
+                New("murrty.structs.Point", -55, 77), New("murrty.structs.Size", 321, 654),
+                New("murrty.updater.Version", (byte)2, (byte)3, (byte)4, (byte)5) };
+            for (int i = 0; i < values.Length; i++) {
+                object value = values[i];
+                Type type = value.GetType();
+                string key = "Value" + i;
+                if (mode == "write") {
+                    MethodInfo write = ini.GetMethod("Write", All, null, new[] { type, typeof(string), typeof(string) }, null);
+                    write.Invoke(null, new[] { value, section, key });
+                }
+                else {
+                    MethodInfo read = ini.GetMethod("Read", All, null, new[] { type, type, typeof(string), typeof(string) }, null);
+                    object fallback = type == typeof(string) ? "" : Activator.CreateInstance(type);
+                    object actual = read.Invoke(null, new[] { fallback, fallback, section, key });
+                    Require(value.Equals(actual), "INI restart roundtrip failed for " + type.Name + "/" + key);
+                }
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 10; }
+    }
+
+    private static void NativeProfileValuesSurviveFreshProcessAndAllTypes() {
+        string root = Path.Combine(Environment.CurrentDirectory, "profile-restart-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[AuditProfileRestart]\r\n");
+            foreach (string mode in new[] { "write", "read" }) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--profile-roundtrip-child " + Escape(App.Location) + " " + mode) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                })) {
+                    Require(WaitForHarnessChild(child, 15000), "Native profile child hung");
+                    Equal(0, child.ExitCode);
+                }
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
@@ -493,6 +621,8 @@ internal static partial class AuditRegression {
     private static void RunRepairWave8Tests() {
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
         Test("CONFIG.PresetHistorySurvivesRestartAndTraySelection", PresetHistorySurvivesRestartAndTraySelection);
+        Test("CONFIG.PersistedVbrQualitySurvivesActualCliAndIpcDispatch", PersistedVbrQualitySurvivesActualCliAndIpcDispatch);
+        Test("CONFIG.NativeProfileValuesSurviveFreshProcessAndAllTypes", NativeProfileValuesSurviveFreshProcessAndAllTypes);
         Test("SECURITY.CustomPresetPersistenceIsInformedAndSessionOnlyByDefault", CustomPresetPersistenceIsInformedAndSessionOnlyByDefault);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
         Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);

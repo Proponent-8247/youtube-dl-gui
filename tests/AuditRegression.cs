@@ -135,6 +135,10 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 4 && args[0] == "--vbr-dispatch-child")
+            return RunVbrDispatchChild(args[1], int.Parse(args[2], CultureInfo.InvariantCulture), int.Parse(args[3], CultureInfo.InvariantCulture));
+        if (args.Length == 3 && args[0] == "--profile-roundtrip-child")
+            return RunProfileRoundtripChild(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--preset-privacy-child")
             return RunPresetPrivacyChild(args[1]);
         if (args.Length == 3 && args[0] == "--preset-history-child")

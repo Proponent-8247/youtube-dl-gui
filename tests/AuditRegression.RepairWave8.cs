@@ -116,7 +116,8 @@ internal static partial class AuditRegression {
         Action<string[], bool> startup = (args, accepted) => {
             object parsed = Call(parser, null, "RetrieveArguments", (object)args);
             int before = presented, beforeErrors = errors;
-            Equal(accepted, Call(program, null, "CheckArgsCore", parsed, present, report));
+            Require(accepted == (bool)Call(program, null, "CheckArgsCore", parsed, present, report),
+                "Unexpected archive dispatch result for " + string.Join(" ", args) + ": " + lastError);
             Equal(before + (accepted ? 1 : 0), presented);
             Equal(beforeErrors + (accepted ? 0 : 1), errors);
         };
@@ -170,7 +171,7 @@ internal static partial class AuditRegression {
                             Equal(beforeErrors + (supported ? 0 : 1), errors);
                             if (!supported) Require(lastError.Contains("require yt-dlp"), "No actionable provider diagnostic");
                             startup(new[] { "-ar", url }, supported);
-                            startup(new[] { "ytdlgui:ar%20%22" + Uri.EscapeDataString(url) + "%22" }, supported);
+                            startup(new[] { "ytdlgui:ar%20%22" + url + "%22" }, supported);
                             ipc("DownloadArchived", url, supported);
                         }
                         foreach (string url in invalid) {

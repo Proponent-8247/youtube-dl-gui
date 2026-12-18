@@ -33,36 +33,20 @@ public partial class frmArchiveDownloader : LocalizedForm {
         btnDownload.Text = Language.sbDownload;
         btnExtendedDownload.Text = Language.mExtendedDownloadForm;
     }
-    private void Download(bool Extended) {
-        if (txtArchiveDownloaderHint.Text.IsNullEmptyWhitespace()) {
+    private void Download(bool Extended) => DownloadCore(Extended, null, null);
+
+    internal void DownloadCore(bool extended, Action<Form>? present, Action<string>? report) {
+        if (!Program.TryCreateArchiveDownloadForm(txtArchiveDownloaderHint.Text, extended, false,
+            out Form? form, out string error)) {
             txtArchiveDownloaderHint.Focus();
-            System.Media.SystemSounds.Exclamation.Play();
+            if (report is not null) report(error);
+            else MessageBox.Show(this, error, "Archive download", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-
-        string? VideoKey = txtArchiveDownloaderHint.Text;
-        if (DownloadHelper.IsYoutubeLink(VideoKey)) {
-            VideoKey = DownloadHelper.GetYoutubeVideoKey(VideoKey);
-        }
-
-        if (!DownloadHelper.IsYoutubeKey(VideoKey)) {
-            txtArchiveDownloaderHint.Focus();
-            System.Media.SystemSounds.Exclamation.Play();
-            return;
-        }
-
-        if (Extended) {
-            frmExtendedDownloader ExtendedForm = new($"ytarchive:{VideoKey}", true);
-            ExtendedForm.Show();
-        }
+        if (present is not null) present(form!);
+        else if (extended) form!.Show();
         else {
-            DownloadInfo NewInfo = new($"https://archived.youtube.com/watch?v={VideoKey}") {
-                CustomArguments = $"ytarchive:{VideoKey}",
-                MostlyCustomArguments = true,
-                Type = DownloadType.Custom
-            };
-            frmDownloader Downloader = new(NewInfo);
-            Downloader.ShowDialog();
+            using (form!) form.ShowDialog(this);
         }
     }
     private void btnDownload_Click(object sender, EventArgs e) => Download(false);

@@ -24,7 +24,7 @@ Open an audio download without an authentication prompt.
 Open an audio download with an authentication prompt.
 
 ### `-aar` or `-aarchive` or `-audioarchive`
-Open an archived-audio download, without sound/video selection beyond the archive mode's support.
+Legacy archive no-sound aliases: open an archived video-only download using a strict `bestvideo` selector. If no video-only format is available, the request fails rather than selecting a format containing audio. This mode uses the standard downloader even when Extended Downloader is preferred. All archived YouTube commands require yt-dlp or yt-dlp nightly.
 
 ## Custom
 

@@ -49,6 +49,7 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
     /// </summary>
     [MemberNotNullWhen(true, nameof(CustomArguments))]
     public bool MostlyCustomArguments { get; set; }
+    internal bool ArchivedSource { get; init; }
 
     /// <summary>
     /// The type of the download.
@@ -124,6 +125,11 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
         base.Arguments = null;
         ArgumentsCensored = string.Empty;
         DownloadHistoryExecution = null;
+        if (ArchivedSource && !DownloadHelper.SupportsArchivedYoutube(Downloads.YtdlType)) {
+            Verbose(DownloadHelper.ArchivedYoutubeProviderError);
+            Status = DownloadStatus.ProgramError;
+            return false;
+        }
         string EffectiveFileNameSchema = FileNameSchema.IsNullEmptyWhitespace() ? "%(title)s-%(id)s.%(ext)s" : FileNameSchema;
 
         if (DownloadURL.IsNullEmptyWhitespace()) {

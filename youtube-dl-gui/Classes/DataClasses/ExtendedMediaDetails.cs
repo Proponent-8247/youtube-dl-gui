@@ -365,6 +365,10 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
     }
 
     protected override void Parse() {
+        if ((Archived || URL.StartsWith("ytarchive:", StringComparison.OrdinalIgnoreCase))
+            && !DownloadHelper.SupportsArchivedYoutube(Downloads.YtdlType))
+            throw new DownloadException(URL, DownloadHelper.ArchivedYoutubeProviderError);
+
         if (URL.IsNullEmptyWhitespace()) {
             throw new DownloadException(URL, "The media you are trying to access was not entered in correctly.");
         }
@@ -505,6 +509,11 @@ internal sealed class ExtendedMediaDetails(string URL) : MediaDetails(URL) {
         base.Arguments = null;
         ArgumentsCensored = string.Empty;
         DownloadHistoryExecution = null;
+        if ((Archived || URL.StartsWith("ytarchive:", StringComparison.OrdinalIgnoreCase))
+            && !DownloadHelper.SupportsArchivedYoutube(Downloads.YtdlType)) {
+            Log.Write(DownloadHelper.ArchivedYoutubeProviderError);
+            return false;
+        }
         if (DownloadHistory.Enabled && SelectedType != DownloadType.Custom && (StartTime.HasValue || EndTime.HasValue)) {
             Log.Write("Download History cannot protect partial time-range downloads because yt-dlp's native archive identity represents the whole source. Disable Download History for intentional section/range downloads.");
             base.Arguments = null;

@@ -400,7 +400,13 @@ internal static class Program {
         }
     }
 
-    internal static bool CheckArgs(List<(ArgumentType Type, string? Data)>? args = null) {
+    internal static bool CheckArgs(List<(ArgumentType Type, string? Data)>? args = null) =>
+        CheckArgsCore(args, null, null);
+
+    // Per-dispatch presentation seam: tests execute the actual routing and
+    // form construction without starting a network operation.
+    internal static bool CheckArgsCore(List<(ArgumentType Type, string? Data)>? args,
+        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
         args ??= Arguments.ParsedArguments;
         if (args.Count > 0) {
             int PassedCount = 0;
@@ -429,30 +435,9 @@ internal static class Program {
                     }
                 }
 
-                if (Arg.Type == ArgumentType.DownloadArchived) {
-                    string ArchivedUrl = Arg.Data;
-                    if (DownloadHelper.IsYoutubeLink(ArchivedUrl)) {
-                        Log.Write("YouTube link given for archival download.");
-                        ArchivedUrl = DownloadHelper.GetYoutubeVideoKey(ArchivedUrl);
-                    }
-
-                    if (!DownloadHelper.IsYoutubeKey(ArchivedUrl)) {
-                        Log.Write("The YouTube key given for archival download is not a valid video key.");
+                if (Arg.Type is ArgumentType.DownloadArchived or ArgumentType.DownloadArchivedNoSound) {
+                    if (!DispatchArchiveDownload(Arg.Data, Arg.Type, presentArchive, reportArchiveError))
                         PassedCount--;
-                        continue;
-                    }
-
-                    if (Downloads.ExtendedDownloaderPreferExtendedForm) {
-                        new frmExtendedDownloader($"ytarchive:{ArchivedUrl}", true).Show();
-                    }
-                    else {
-                        DownloadInfo NewArchived = new($"https://archived.youtube.com/watch?v={ArchivedUrl}") {
-                            CustomArguments = $"ytarchive:{ArchivedUrl}",
-                            MostlyCustomArguments = true,
-                            Type = DownloadType.Custom
-                        };
-                        new frmDownloader(NewArchived).Show();
-                    }
                     continue;
                 }
 
@@ -537,7 +522,7 @@ internal static class Program {
         long Kind = (long)Data.dwData;
         return Data.lpData != IntPtr.Zero && Data.cbData > 0 && Data.cbData <= 1024 * 1024
             && (Data.cbData & 1) == 0
-            && Kind >= (long)ArgumentType.DownloadVideo && Kind <= (long)ArgumentType.DownloadArchived;
+            && Kind >= (long)ArgumentType.DownloadVideo && Kind <= (long)ArgumentType.DownloadArchivedNoSound;
     }
 
     internal static bool ShouldSkipVideoAudio(ArgumentType Type) =>
@@ -545,7 +530,11 @@ internal static class Program {
         Type == ArgumentType.DownloadAuthenticateVideoNoSound ||
         ((Type == ArgumentType.DownloadVideo || Type == ArgumentType.DownloadAuthenticateVideo) && !Downloads.VideoDownloadSound);
 
-    internal static void ParseCopyData(ref Message m, string CustomArguments) {
+    internal static void ParseCopyData(ref Message m, string CustomArguments) =>
+        ParseCopyDataCore(ref m, CustomArguments, null, null);
+
+    internal static void ParseCopyDataCore(ref Message m, string CustomArguments,
+        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
         if (m.LParam == IntPtr.Zero) {
             m.Result = IntPtr.Zero;
             return;
@@ -676,34 +665,17 @@ internal static class Program {
                 DownloadForm.Show();
             } break;
 
-            case ArgumentType.DownloadArchived: {
-                if (DownloadHelper.IsYoutubeLink(URL)) {
-                    Log.Write("YouTube link given for archival download.");
-                    URL = DownloadHelper.GetYoutubeVideoKey(URL);
-                }
-
-                if (!DownloadHelper.IsYoutubeKey(URL)) {
-                    Log.Write("The YouTube key given for archival download is not a valid video key.");
-                    return;
-                }
-
-                Form DownloadForm;
-                if (Downloads.ExtendedDownloaderPreferExtendedForm) {
-                    DownloadForm = new frmExtendedDownloader($"ytarchive:{URL}", true);
-                }
-                else {
-                    DownloadInfo NewInfo = new($"https://archived.youtube.com/watch?v={URL}") {
-                        CustomArguments = $"ytarchive:{URL}",
-                        MostlyCustomArguments = true,
-                        Type = DownloadType.Custom
-                    };
-                    DownloadForm = new frmDownloader(NewInfo);
-                }
-                DownloadForm.Show();
-            } break;
+            case ArgumentType.DownloadArchived:
+            case ArgumentType.DownloadArchivedNoSound:
+                DispatchArchiveDownload(URL, Type, presentArchive, reportArchiveError);
+                break;
         }
     }
-    internal static void ProcessCopyData(string? URL, ArgumentType Type, string CustomArguments) {
+    internal static void ProcessCopyData(string? URL, ArgumentType Type, string CustomArguments) =>
+        ProcessCopyDataCore(URL, Type, CustomArguments, null, null);
+
+    internal static void ProcessCopyDataCore(string? URL, ArgumentType Type, string CustomArguments,
+        Action<Form>? presentArchive, Action<string>? reportArchiveError) {
         if (URL.IsNullEmptyWhitespace()) {
             return;
         }
@@ -823,32 +795,57 @@ internal static class Program {
                DownloadForm.Show();
             } break;
 
-            case ArgumentType.DownloadArchived: {
-                if (DownloadHelper.IsYoutubeLink(URL)) {
-                    Log.Write("YouTube link given for archival download.");
-                    URL = DownloadHelper.GetYoutubeVideoKey(URL);
-                }
-
-                if (!DownloadHelper.IsYoutubeKey(URL)) {
-                    Log.Write("The YouTube key given for archival download is not a valid video key.");
-                    return;
-                }
-
-                Form DownloadForm;
-                if (Downloads.ExtendedDownloaderPreferExtendedForm) {
-                    DownloadForm = new frmExtendedDownloader($"ytarchive:{URL}", true);
-                }
-                else {
-                    DownloadInfo NewInfo = new($"https://archived.youtube.com/watch?v={URL}") {
-                        CustomArguments = $"ytarchive:{URL}",
-                        MostlyCustomArguments = true,
-                        Type = DownloadType.Custom
-                    };
-                    DownloadForm = new frmDownloader(NewInfo);
-                }
-                DownloadForm.Show();
-            } break;
+            case ArgumentType.DownloadArchived:
+            case ArgumentType.DownloadArchivedNoSound:
+                DispatchArchiveDownload(URL, Type, presentArchive, reportArchiveError);
+                break;
         }
+    }
+
+    internal static bool TryCreateArchiveDownloadForm(string? input, bool extended, bool noSound,
+        out Form? form, out string error) {
+        form = null;
+        string? key = input is null ? null : DownloadHelper.GetYoutubeVideoKey(input);
+        if (!DownloadHelper.IsYoutubeKey(key)) {
+            error = "Enter a valid YouTube video URL or 11-character video ID.";
+            return false;
+        }
+        if (!DownloadHelper.SupportsArchivedYoutube(Downloads.YtdlType)) {
+            error = DownloadHelper.ArchivedYoutubeProviderError;
+            return false;
+        }
+
+        // The legacy archived no-sound aliases mean video-only. Use a strict
+        // bestvideo selection, even with extended-form preference enabled,
+        // so a missing video-only format cannot silently select audio.
+        if (extended && !noSound)
+            form = new frmExtendedDownloader($"ytarchive:{key}", true);
+        else {
+            DownloadInfo info = new($"https://archived.youtube.com/watch?v={key}") {
+                CustomArguments = (noSound ? "-f bestvideo " : string.Empty) + $"ytarchive:{key}",
+                MostlyCustomArguments = true,
+                ArchivedSource = true,
+                Type = DownloadType.Custom,
+                SkipAudioForVideos = noSound
+            };
+            form = new frmDownloader(info);
+        }
+        error = string.Empty;
+        return true;
+    }
+
+    private static bool DispatchArchiveDownload(string? input, ArgumentType type,
+        Action<Form>? present, Action<string>? report) {
+        if (!TryCreateArchiveDownloadForm(input, Downloads.ExtendedDownloaderPreferExtendedForm,
+            type == ArgumentType.DownloadArchivedNoSound, out Form? form, out string error)) {
+            Log.Write(error);
+            if (report is not null) report(error);
+            else MessageBox.Show(Form.ActiveForm, error, "Archive download", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        if (present is not null) present(form!);
+        else form!.Show();
+        return true;
     }
 
     private const string UpstreamProjectUrl = "https://github.com/murrty/youtube-dl-gui";

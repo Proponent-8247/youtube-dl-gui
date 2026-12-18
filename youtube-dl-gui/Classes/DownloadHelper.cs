@@ -246,6 +246,12 @@ public static class DownloadHelper {
 
     // Every archive entry point uses the same validator/extractor. Never
     // truncate arbitrary input to eleven characters or trust a host prefix.
+    internal const string ArchivedYoutubeProviderError =
+        "Archived YouTube downloads require yt-dlp or yt-dlp nightly. Change the download provider in Settings before continuing.";
+
+    internal static bool SupportsArchivedYoutube(int provider) =>
+        provider == (int)GitID.YtDlp || provider == (int)GitID.YtDlpNightly;
+
     public static string? GetYoutubeVideoKey(string URL) {
         if (IsYoutubeKey(URL)) return URL;
         if (string.IsNullOrWhiteSpace(URL) || URL.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) ||

@@ -44,7 +44,7 @@ internal static partial class AuditRegression {
     static partial void RunIpcTests() {
         // Header checks never dereference this sentinel. No foreign process or unsafe read is used.
         Test("N006.DownloadIpcAcceptsSupportedUtf16Packets", () => {
-            for (long kind = 1; kind <= 9; kind++) {
+            for (long kind = 1; kind <= 10; kind++) {
                 Require(HeaderAccepted(kind, 2, new IntPtr(1)), "Supported IPC kind was rejected");
                 Require(HeaderAccepted(kind, 1024 * 1024, new IntPtr(1)), "Boundary-sized IPC packet was rejected");
             }
@@ -53,7 +53,7 @@ internal static partial class AuditRegression {
             foreach (int length in new[] { -1, 0, 1, 3, 1024 * 1024 + 2, int.MaxValue })
                 Require(!HeaderAccepted(1, length, new IntPtr(1)), "Malformed length accepted: " + length);
             Require(!HeaderAccepted(1, 2, IntPtr.Zero), "Null data pointer accepted");
-            foreach (long kind in new long[] { -1, 0, 10, 12, int.MaxValue })
+            foreach (long kind in new long[] { -1, 0, 11, 12, int.MaxValue })
                 Require(!HeaderAccepted(kind, 2, new IntPtr(1)), "Unsupported IPC kind accepted");
             if (IntPtr.Size == 8) Require(!HeaderAccepted(0x100000001L, 2, new IntPtr(1)), "Oversized IPC kind was truncated");
         });

@@ -3,6 +3,9 @@ using System.Collections;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -79,6 +82,135 @@ internal static partial class AuditRegression {
         Equal(operand, compatibilityData);
     }
 
+    private static void ArchiveDispatchUsesOneValidatedRequest() {
+        Type program = T("youtube_dl_gui.Program");
+        Type downloads = T("youtube_dl_gui.Downloads");
+        Type parser = T("youtube_dl_gui.Arguments");
+        int originalProvider = StaticInt(downloads, "YtdlType");
+        bool originalExtended = (bool)downloads.GetProperty("ExtendedDownloaderPreferExtendedForm", All).GetValue(null, null);
+        const string id = "aB1_cD2-eF3";
+        int presented = 0, errors = 0;
+        bool expectedNoSound = false, expectedExtended = false;
+        Action<Form> present = form => {
+            using (form) {
+                presented++;
+                if (expectedExtended && !expectedNoSound) {
+                    Equal("frmExtendedDownloader", form.GetType().Name);
+                    object media = Get(form, "MediaDetails");
+                    Equal("ytarchive:" + id, Get(media, "URL"));
+                    Equal(true, Get(media, "Archived"));
+                }
+                else {
+                    Equal("frmDownloader", form.GetType().Name);
+                    object request = Get(form, "CurrentDownload");
+                    Equal("https://archived.youtube.com/watch?v=" + id, Get(request, "DownloadURL"));
+                    Equal((expectedNoSound ? "-f bestvideo " : "") + "ytarchive:" + id, Get(request, "CustomArguments"));
+                    Equal(true, Get(request, "MostlyCustomArguments"));
+                    Equal(true, Get(request, "ArchivedSource"));
+                    Equal(expectedNoSound, Get(request, "SkipAudioForVideos"));
+                }
+            }
+        };
+        string lastError = null;
+        Action<string> report = message => { errors++; lastError = message; };
+        Action<string[], bool> startup = (args, accepted) => {
+            object parsed = Call(parser, null, "RetrieveArguments", (object)args);
+            int before = presented, beforeErrors = errors;
+            Equal(accepted, Call(program, null, "CheckArgsCore", parsed, present, report));
+            Equal(before + (accepted ? 1 : 0), presented);
+            Equal(beforeErrors + (accepted ? 0 : 1), errors);
+        };
+        Action<string, string, bool> ipc = (kind, input, accepted) => {
+            object type = Enum.Parse(T("youtube_dl_gui.ArgumentType"), kind);
+            long numeric = Convert.ToInt64(type);
+            byte[] bytes = Encoding.Unicode.GetBytes(input);
+            IntPtr data = Marshal.AllocHGlobal(bytes.Length);
+            IntPtr header = IntPtr.Zero;
+            try {
+                Marshal.Copy(bytes, 0, data, bytes.Length);
+                object value = CopyHeader(numeric, bytes.Length, data);
+                header = Marshal.AllocHGlobal(Marshal.SizeOf(value));
+                Marshal.StructureToPtr(value, header, false);
+                Message message = Message.Create(IntPtr.Zero, 0x004A, IntPtr.Zero, header);
+                int before = presented, beforeErrors = errors;
+                Call(program, null, "ParseCopyDataCore", new object[] { message, "--format unexpected", present, report });
+                Equal(before + (accepted ? 1 : 0), presented);
+                Equal(beforeErrors + (accepted ? 0 : 1), errors);
+                before = presented; beforeErrors = errors;
+                Call(program, null, "ProcessCopyDataCore", input, type, "--format unexpected", present, report);
+                Equal(before + (accepted ? 1 : 0), presented);
+                Equal(beforeErrors + (accepted ? 0 : 1), errors);
+            }
+            finally {
+                if (header != IntPtr.Zero) Marshal.FreeHGlobal(header);
+                Marshal.FreeHGlobal(data);
+            }
+        };
+        try {
+            foreach (int provider in new[] { 0, 1, 2, 3 }) {
+                Set(downloads, null, "YtdlType", provider);
+                bool supported = provider < 2;
+                foreach (bool extended in new[] { false, true }) {
+                    expectedExtended = extended;
+                    Set(downloads, null, "ExtendedDownloaderPreferExtendedForm", extended);
+                    expectedNoSound = false;
+                    string[] valid = { id, "https://www.youtube.com/watch?v=" + id,
+                        "https://youtu.be/" + id, "https://youtube.com/shorts/" + id,
+                        "https://www.youtube.com/live/" + id, "https://youtube.com/embed/" + id,
+                        "https://youtube.com/watch?list=PLsample&v=" + id };
+                    string[] invalid = { id.Substring(1), id + "0", "https://youtube.com/playlist?list=PLsample",
+                        "https://youtube.com/channel/" + id, "https://youtube.com.example.invalid/watch?v=" + id };
+                    using (Form gui = (Form)New("youtube_dl_gui.frmArchiveDownloader")) {
+                        Control input = (Control)Field(gui, "txtArchiveDownloaderHint");
+                        foreach (string url in valid) {
+                            input.Text = url;
+                            int before = presented, beforeErrors = errors;
+                            Call(gui.GetType(), gui, "DownloadCore", extended, present, report);
+                            Equal(before + (supported ? 1 : 0), presented);
+                            Equal(beforeErrors + (supported ? 0 : 1), errors);
+                            if (!supported) Require(lastError.Contains("require yt-dlp"), "No actionable provider diagnostic");
+                            startup(new[] { "-ar", url }, supported);
+                            startup(new[] { "ytdlgui:ar%20%22" + Uri.EscapeDataString(url) + "%22" }, supported);
+                            ipc("DownloadArchived", url, supported);
+                        }
+                        foreach (string url in invalid) {
+                            input.Text = url;
+                            int before = presented, beforeErrors = errors;
+                            Call(gui.GetType(), gui, "DownloadCore", extended, present, report);
+                            Equal(before, presented); Equal(beforeErrors + 1, errors);
+                            startup(new[] { "-ar", url }, false);
+                            ipc("DownloadArchived", url, false);
+                        }
+                    }
+                    expectedNoSound = true;
+                    foreach (string alias in new[] { "aar", "aarchive", "audioarchive" }) {
+                        startup(new[] { "-" + alias, id }, supported);
+                        startup(new[] { "ytdlgui:" + alias + "%20%22" + id + "%22" }, supported);
+                    }
+                    ipc("DownloadArchivedNoSound", id, supported);
+                }
+            }
+            // Revalidate a previously constructed request after a provider
+            // change. This exercises the actual generation guard without
+            // relying on any network or installed provider executable.
+            Set(downloads, null, "YtdlType", 0);
+            object[] create = { id, false, true, null, null };
+            Equal(true, Call(program, null, "TryCreateArchiveDownloadForm", create));
+            using (Form form = (Form)create[3]) {
+                object request = Get(form, "CurrentDownload");
+                Set(downloads, null, "YtdlType", 2);
+                string diagnostic = null;
+                Equal(false, Call(request.GetType(), request, "GenerateArguments", (Action<string>)(s => diagnostic = s)));
+                Require(diagnostic != null && diagnostic.Contains("require yt-dlp"), "Archive generator did not reject changed provider");
+                Equal(null, Get(request, "Arguments"));
+            }
+        }
+        finally {
+            Set(downloads, null, "ExtendedDownloaderPreferExtendedForm", originalExtended);
+            Set(downloads, null, "YtdlType", originalProvider);
+        }
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
@@ -140,6 +272,7 @@ internal static partial class AuditRegression {
     private static void RunRepairWave8Tests() {
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
+        Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);
         Test("CURRENT_O008.UpdaterPartialPathsAreUnique", UpdaterPartialPathsAreUnique);
         Test("F_O017.ProtocolInstallerWaitIsBounded", ProtocolInstallerWaitIsBounded);
         RunRepairWave9Tests();

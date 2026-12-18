@@ -535,9 +535,18 @@ internal static partial class AuditRegression {
             const string section = "AuditProfileRestart";
             string longArgument = string.Concat(Enumerable.Repeat("--match-title a|b ", 1200)) + "--end-argument";
             string longSchema = string.Concat(Enumerable.Repeat("%(id)s.%(ext)s|", 1200)) + "%(title)s.%(ext)s";
+            // Bind the fixture to the actual compiled INI overloads rather than
+            // assuming that every project uses the same Point/Size/Version aliases.
+            Func<string, object[], object> typedValue = (name, constructorArgs) => {
+                Type type = ini.GetMethods(All).Where(method => method.Name == "Write")
+                    .Select(method => method.GetParameters()[0].ParameterType)
+                    .Distinct().Single(candidate => candidate.Name == name);
+                return Activator.CreateInstance(type, constructorArgs);
+            };
             object[] values = { longArgument, longSchema, "normal", true, -12345,
-                New("murrty.structs.Point", -55, 77), New("murrty.structs.Size", 321, 654),
-                New("murrty.updater.Version", (byte)2, (byte)3, (byte)4, (byte)5) };
+                typedValue("Point", new object[] { -55, 77 }),
+                typedValue("Size", new object[] { 321, 654 }),
+                typedValue("Version", new object[] { (byte)2, (byte)3, (byte)4, (byte)5 }) };
             for (int i = 0; i < values.Length; i++) {
                 object value = values[i];
                 Type type = value.GetType();
@@ -566,10 +575,14 @@ internal static partial class AuditRegression {
             foreach (string mode in new[] { "write", "read" }) {
                 using (Process child = Process.Start(new ProcessStartInfo(Self,
                     "--profile-roundtrip-child " + Escape(App.Location) + " " + mode) {
-                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardError = true, RedirectStandardOutput = true
                 })) {
+                    Task<string> stderr = child.StandardError.ReadToEndAsync();
+                    Task<string> stdout = child.StandardOutput.ReadToEndAsync();
                     Require(WaitForHarnessChild(child, 15000), "Native profile child hung");
-                    Equal(0, child.ExitCode);
+                    Require(Task.WaitAll(new Task[] { stdout, stderr }, 2000), "Native profile child output did not close");
+                    Require(child.ExitCode == 0, "Native profile " + mode + " failed: " + stderr.Result);
                 }
             }
         }

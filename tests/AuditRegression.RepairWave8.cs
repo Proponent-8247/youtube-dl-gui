@@ -329,6 +329,109 @@ internal static partial class AuditRegression {
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
+    private static int RunPresetPrivacyChild(string assemblyPath) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type general = T("youtube_dl_gui.General");
+            Type saved = T("youtube_dl_gui.Saved");
+            Type custom = T("youtube_dl_gui.CustomArguments");
+            Type batch = T("youtube_dl_gui.Batch");
+            const string secret = "--password AUDIT-PRESET-SECRET-SENTINEL";
+            string ini = Path.Combine(Environment.CurrentDirectory, "youtube-dl-gui.ini");
+            string argsFile = Path.Combine(Environment.CurrentDirectory, "args.txt");
+            Equal(0, StaticInt(general, "SaveCustomArgs"));
+            Call(custom, null, "AddYtdlArgument", secret, true);
+            Call(custom, null, "AddFfmpegArgument", secret, true);
+            Set(saved, null, "convertCustom", secret);
+            Set(batch, null, "CustomArguments", secret);
+            Equal(secret, custom.GetProperty("LastUsedYtdlArgument", All).GetValue(null, null));
+            Equal(secret, custom.GetProperty("LastUsedFfmpegArgument", All).GetValue(null, null));
+            Equal(secret, saved.GetProperty("convertCustom", All).GetValue(null, null));
+            Equal(secret, batch.GetProperty("CustomArguments", All).GetValue(null, null));
+            Equal(true, Call(custom, null, "SaveYtdlHistory", 0));
+            object[] fileSave = { 0, null };
+            Equal(true, Call(custom, null, "TrySaveYtdlFileHistory", fileSave));
+            Action verifyNoSecret = () => {
+                Require(!File.ReadAllText(ini).Contains("AUDIT-PRESET-SECRET-SENTINEL"), "Secret persisted in INI");
+                Equal("", saved.GetProperty("DownloadCustomArguments", All).GetValue(null, null));
+                Equal("", saved.GetProperty("ConvertCustomArguments", All).GetValue(null, null));
+                Require(!File.Exists(argsFile), "Secret or unsolicited history persisted to args.txt");
+            };
+            verifyNoSecret();
+
+            // Exercise actual Settings Save event handlers and consent controls.
+            // The native warning is the only substituted UI operation.
+            DialogResult answer = DialogResult.No;
+            int warnings = 0;
+            Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> prompt = (message, title, buttons, icon) => {
+                Require(title == "Custom argument persistence", "Unexpected prompt: " + title);
+                Require(message.Contains("unencrypted") && message.Contains("passwords") && message.Contains("no automatic check"), "Persistence warning incomplete");
+                Equal(MessageBoxButtons.YesNo, buttons);
+                warnings++;
+                return answer;
+            };
+            Func<Form, DialogResult> present = form => DialogResult.Cancel;
+            Action<int, string> consent = (mode, field) => {
+                int before = StaticInt(general, "SaveCustomArgs");
+                using (Form form = (Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                    Type type = form.GetType();
+                    Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                    ((RadioButton)type.GetField(field, All).GetValue(form)).Checked = true;
+                    answer = DialogResult.No;
+                    Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                    Equal(before, StaticInt(general, "SaveCustomArgs"));
+                    Require(!form.IsDisposed, "Declining persistence closed Settings");
+                    answer = DialogResult.Yes;
+                    Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                    Equal(mode, StaticInt(general, "SaveCustomArgs"));
+                }
+            };
+            consent(1, "rbSettingsGeneralCustomArgumentsSaveAsArgsText");
+            Equal(false, Call(custom, null, "TrySaveYtdlFileHistory", fileSave));
+            verifyNoSecret();
+            consent(2, "rbSettingsGeneralCustomArgumentsSaveInSettings");
+            Equal(4, warnings);
+            Equal(false, Call(custom, null, "SaveYtdlHistory", 0));
+            Call(custom, null, "AddFfmpegArgument", "--headers \"Authorization: Bearer AUDIT-PRESET-SECRET-SENTINEL\"", true);
+            Set(saved, null, "convertCustom", "--headers \"Authorization: Bearer AUDIT-PRESET-SECRET-SENTINEL\"");
+            Set(batch, null, "CustomArguments", "--add-header \"Authorization: Bearer AUDIT-PRESET-SECRET-SENTINEL\"");
+            verifyNoSecret();
+
+            foreach (string sensitive in new[] { "-p dummy", "--password=dummy", "--add-header \"Authorization: Bearer dummy\"", "--url https://user:pass@example.invalid/", "--url https://example.invalid/?token=dummy", "--cookies cookies.txt" })
+                Equal(true, Call(custom, null, "MayContainCredentials", sensitive));
+            ((IList)custom.GetProperty("YtdlArguments", All).GetValue(null, null)).Clear();
+            ((IList)custom.GetProperty("FfmpegArguments", All).GetValue(null, null)).Clear();
+            const string safe = "--match-title \"a|b\"";
+            Call(custom, null, "AddYtdlArgument", safe, true);
+            Call(custom, null, "AddFfmpegArgument", safe, true);
+            Equal(true, Call(custom, null, "SaveYtdlHistory", 0));
+            string encoded = (string)saved.GetProperty("DownloadCustomArguments", All).GetValue(null, null);
+            Require(((string[])Call(custom, null, "ReadHistory", encoded)).SequenceEqual(new[] { safe }), "Explicit settings persistence broken");
+            Set(general, null, "SaveCustomArgs", 1);
+            Equal(true, Call(custom, null, "TrySaveYtdlFileHistory", fileSave));
+            Require(File.ReadAllLines(argsFile).SequenceEqual(new[] { safe }), "Explicit file persistence broken");
+            Require(!File.ReadAllText(ini).Contains("AUDIT-PRESET-SECRET-SENTINEL"), "Secret persisted after opting in");
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 8; }
+    }
+
+    private static void CustomPresetPersistenceIsInformedAndSessionOnlyByDefault() {
+        string root = Path.Combine(Environment.CurrentDirectory, "preset-privacy-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[General]\r\n[DownloadHistory]\r\nEnabled=False\r\nEverEnabled=False\r\n");
+            using (Process child = Process.Start(new ProcessStartInfo(Self, "--preset-privacy-child " + Escape(App.Location)) {
+                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+            })) {
+                Require(WaitForHarnessChild(child, 20000), "Preset privacy child hung");
+                Equal(0, child.ExitCode);
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
@@ -390,6 +493,7 @@ internal static partial class AuditRegression {
     private static void RunRepairWave8Tests() {
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
         Test("CONFIG.PresetHistorySurvivesRestartAndTraySelection", PresetHistorySurvivesRestartAndTraySelection);
+        Test("SECURITY.CustomPresetPersistenceIsInformedAndSessionOnlyByDefault", CustomPresetPersistenceIsInformedAndSessionOnlyByDefault);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
         Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);
         Test("CURRENT_O008.UpdaterPartialPathsAreUnique", UpdaterPartialPathsAreUnique);

@@ -116,6 +116,7 @@ internal static class CustomArguments {
     // heuristic refuses entire likely credential-bearing presets, never
     // rewrites the arguments used to execute a download or conversion.
     internal static bool MayContainCredentials(string value) {
+        if (string.IsNullOrEmpty(value)) return false;
         foreach (string marker in new[] {
             "--username", "--password", "--video-password", "--ap-username",
             "--ap-password", "--twofactor", "--cookies", "--netrc",
@@ -127,10 +128,14 @@ internal static class CustomArguments {
         }) {
             if (value.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0) return true;
         }
-        if (System.Text.RegularExpressions.Regex.IsMatch(value, @"(?:^|\s|[""'])-(?:u|p|2)(?:$|\s|=|[""'])",
-                System.Text.RegularExpressions.RegexOptions.CultureInvariant)) return true;
-        return System.Text.RegularExpressions.Regex.IsMatch(value, @"://[^\s/]+@",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        try {
+            TimeSpan timeout = TimeSpan.FromMilliseconds(100);
+            if (System.Text.RegularExpressions.Regex.IsMatch(value, @"(?:^|\s|[""'])-(?:u|p|2)(?:$|\s|=|[""'])",
+                    System.Text.RegularExpressions.RegexOptions.CultureInvariant, timeout)) return true;
+            return System.Text.RegularExpressions.Regex.IsMatch(value, @"://[^\s/]+@",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant, timeout);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return true; }
     }
 
     internal static bool CanPersistCustomValue(string value) {

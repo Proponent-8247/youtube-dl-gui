@@ -359,6 +359,29 @@ internal static partial class AuditRegression {
             Equal("https://api.github.com/repos/Proponent-8247/youtube-dl-gui/releases", Call(links, null, "GetApplicationReleaseMetadataUrl", true));
             Equal("https://github.com/Proponent-8247/youtube-dl-gui/releases", links.GetField("ApplicationReleasesUrl", All).GetValue(null));
         });
+        Test("ProviderFormats.CappedPresetsCannotFallBackAboveRequestedResolution", () => {
+            Type formats = T("youtube_dl_gui.Formats");
+            Type quality = T("youtube_dl_gui.VideoQualityType");
+            foreach (string name in Enum.GetNames(quality).Where(x => x.StartsWith("q", StringComparison.Ordinal))) {
+                string digits = new string(name.Skip(1).TakeWhile(char.IsDigit).ToArray());
+                string cap = "[height<=" + digits + "]";
+                string fps = name.EndsWith("p60", StringComparison.Ordinal) ? "[fps>=48]" :
+                    (int.Parse(digits, CultureInfo.InvariantCulture) >= 720 ? "[fps<=32]" : "");
+                string normal = (string)Call(formats, null, "GetVideoQualityArgs", Enum.Parse(quality, name));
+                string muted = (string)Call(formats, null, "GetVideoQualityArgsNoSound", Enum.Parse(quality, name));
+                Equal("-f " + Escape("bestvideo" + cap + fps + "+bestaudio/best" + cap + fps), normal);
+                Equal("-f " + Escape("bestvideo" + cap + fps), muted);
+                using (IDisposable request = (IDisposable)Download("https://example.invalid/video")) {
+                    Set(request.GetType(), request, "VideoQuality", Enum.Parse(quality, name));
+                    Set(request.GetType(), request, "SkipAudioForVideos", false);
+                    Require(Generate(request).Contains(normal), "Standard arguments lost capped selector " + name);
+                    Set(request.GetType(), request, "SkipAudioForVideos", true);
+                    Require(Generate(request).Contains(muted), "Standard no-sound arguments lost capped selector " + name);
+                }
+            }
+            Equal("-f " + Escape("bestvideo+bestaudio/best"), Call(formats, null, "GetVideoQualityArgs", Enum.Parse(quality, "best")));
+            Equal("-f " + Escape("bestvideo"), Call(formats, null, "GetVideoQualityArgsNoSound", Enum.Parse(quality, "best")));
+        });
         Test("Archive.YouTubeVideoExtractionSharesValidation", () => {
             Type helper = T("youtube_dl_gui.DownloadHelper");
             const string id = "AbCdE_123-4";

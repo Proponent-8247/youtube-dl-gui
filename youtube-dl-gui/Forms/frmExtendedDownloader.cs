@@ -44,7 +44,6 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
     }
 
     private bool ClipboardScannerActive;    // Whether the clipboard scanner is active.
-    private string? ClipboardData;          // Clipboard data buffer.
 
     private bool TryInvokeProgress(Action Update) {
         if (Update is null) throw new ArgumentNullException(nameof(Update));
@@ -426,16 +425,17 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
         switch (m.Msg) {
             case NativeMethods.WM_CLIPBOARDUPDATE: {
                 if (TryGetClipboardText(out string Text)) {
-                    ClipboardData = Text;
-                    if (!mEnqueueClipboardScannerVerifyLinks.Checked || DownloadHelper.SupportedDownloadLink(ClipboardData)) {
-                        QueueNewItem(ClipboardData, false, false, false, MediaDetails);
-                    }
+                    HandleClipboardText(Text);
                 }
-                ClipboardData = null;
             } break;
         }
         base.WndProc(ref m);
     }
+    private void HandleClipboardText(string text) {
+        if (!mEnqueueClipboardScannerVerifyLinks.Checked || DownloadHelper.SupportedDownloadLink(text))
+            QueueNewItem(text, false, false, false, MediaDetails);
+    }
+
     protected internal void ApplicationExit(object sender, EventArgs e) {
         if (ClipboardScannerActive && NativeMethods.RemoveClipboardFormatListener(this.Handle)) {
             ClipboardScannerActive = false;

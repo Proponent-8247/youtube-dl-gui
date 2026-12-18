@@ -145,7 +145,6 @@ public static class DownloadHelper {
         //new(RegexPrefix + "", RegexOptions.Compiled),
     ];
 
-    private static readonly Regex BasicUrlRegex = new(@"[^\r\n\t\f\v]\.[^\r\n\t\f\v]", RegexOptions.Compiled);
 
     public static bool IsReddit(string Url) => CompiledRegex[2].IsMatch(Url);
 
@@ -180,7 +179,16 @@ public static class DownloadHelper {
         return Url.Length > 0 ? Url : "_";
     }
 
-    public static bool SupportedDownloadLink(string Url) => BasicUrlRegex.IsMatch(Url);
+    // Automatic clipboard verification is intentionally narrower than manual input:
+    // accept one explicit HTTP(S) URL, not arbitrary provider expressions or filenames.
+    public static bool SupportedDownloadLink(string Url) =>
+        !string.IsNullOrEmpty(Url) && Url.Length <= 32768 &&
+        (Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+         Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) &&
+        !Url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '\\') &&
+        Uri.TryCreate(Url, UriKind.Absolute, out Uri? uri) &&
+        uri.IsWellFormedOriginalString() &&
+        uri.HostNameType is UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6;
 
     public static string GetTransferData(string[] LineParts, ref float Percentage, ref string Eta) {
         Eta = "Unknown";

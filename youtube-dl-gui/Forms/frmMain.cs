@@ -13,7 +13,6 @@ public partial class frmMain : LocalizedForm {
     public bool ProtocolInput;
 
     private bool ClipboardScannerActive;
-    private string? ClipboardData;
     #endregion
 
     #region form
@@ -85,24 +84,23 @@ public partial class frmMain : LocalizedForm {
             case NativeMethods.WM_CLIPBOARDUPDATE: {
                 try {
                     if (Clipboard.ContainsText()) {
-                        ClipboardData = Clipboard.GetText();
-                        if (mClipboardAutoDownloadVerifyLinks.Checked && !DownloadHelper.SupportedDownloadLink(ClipboardData)) {
-                            return;
-                        }
-                        txtUrl.Text = ClipboardData;
-                        ClipboardData = null;
-                        DownloadDefaults(false);
+                        HandleClipboardText(Clipboard.GetText());
                     }
                 }
-                catch (ExternalException) {
-                    ClipboardData = null;
-                }
+                catch (ExternalException) { }
                 m.Result = IntPtr.Zero;
             } break;
             default: {
                 base.WndProc(ref m);
             } break;
         }
+    }
+
+    private void HandleClipboardText(string text) {
+        if (mClipboardAutoDownloadVerifyLinks.Checked && !DownloadHelper.SupportedDownloadLink(text))
+            return;
+        txtUrl.Text = text;
+        DownloadDefaults(false);
     }
 
     private void frmMain_Load(object sender, EventArgs e) {

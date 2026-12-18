@@ -23,7 +23,6 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
     private frmDownloader? Downloader;                      // The Downloader form that will be around. Will be disposed if aborted.
     private DownloadInfo? NewInfo;                          // The info of the download
     private bool ClipboardScannerActive;                    // Whether the clipboard scanner is active.
-    string? ClipboardData;                                  // Clipboard data buffer.
 
     public frmBatchDownloader() {
         InitializeComponent();
@@ -37,19 +36,18 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
             case NativeMethods.WM_CLIPBOARDUPDATE: {
                 try {
                     if (Clipboard.ContainsText()) {
-                        ClipboardData = Clipboard.GetText();
-                        if (!chkBatchDownloadClipboardScanVerifyLinks.Checked || DownloadHelper.SupportedDownloadLink(ClipboardData)) {
-                            AddItemToList(ClipboardData);
-                        }
-                        ClipboardData = null;
+                        HandleClipboardText(Clipboard.GetText());
                     }
                 }
-                catch (System.Runtime.InteropServices.ExternalException) {
-                    ClipboardData = null;
-                }
+                catch (System.Runtime.InteropServices.ExternalException) { }
             } break;
         }
         base.WndProc(ref m);
+    }
+
+    private void HandleClipboardText(string text) {
+        if (!chkBatchDownloadClipboardScanVerifyLinks.Checked || DownloadHelper.SupportedDownloadLink(text))
+            AddItemToList(text);
     }
 
     protected internal void ApplicationExit(object sender, EventArgs e) {

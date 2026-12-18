@@ -36,12 +36,50 @@ internal static partial class AuditRegression {
             Equal(0, Get(result, "ExitCode"));
             Equal("False", Get(result, "StandardOutput"));
         });
+        // Preserve the reviewed regression identifier while correcting its defective contract (#83).
         Test("N013.ClipboardHeuristicPreservesAcceptedInputs", () => {
-            foreach (string text in new[] { "a.b", "https://example.invalid/playlist?a=1", "before\na.b\nafter", "a b.c d", "..." }) {
+            foreach (string text in new[] {
+                "https://www.youtube.com/watch?v=AbCdE_123-4",
+                "https://example.invalid/playlist?a=1",
+                "http://[2001:db8::1]:8080/video",
+                "https://xn--bcher-kva.example/video",
+                "https://example.invalid/a%20b"
+            }) {
                 Equal(true, Call(T("youtube_dl_gui.DownloadHelper"), null, "SupportedDownloadLink", text));
             }
-            foreach (string text in new[] { "", "a", ".", "a.", ".b", "a\n.b", "no dot here" }) {
+            string[] rejected = { "", "a", ".", "a.", ".b", "a\n.b", "no dot here", "a.b", "a b.c d", "...",
+                "version 1.2 released", "notes.txt", "youtube.com/watch?v=AbCdE_123-4",
+                "before\na.b\nafter", "https://example.invalid/a b", "https://example.invalid/\nhttps://example.invalid/",
+                "file:///C:/video.mp4", "ftp://example.invalid/video", "https://", "https://example.invalid/\\other",
+                "https://example.invalid/" + new string('x', 32768) };
+            foreach (string text in rejected) {
                 Equal(false, Call(T("youtube_dl_gui.DownloadHelper"), null, "SupportedDownloadLink", text));
+            }
+            using (Form main = (Form)New("youtube_dl_gui.frmMain"))
+            using (Form batch = (Form)New("youtube_dl_gui.frmBatchDownloader"))
+            using (Form extended = (Form)New("youtube_dl_gui.frmExtendedDownloader")) {
+                ((MenuItem)Field(main, "mClipboardAutoDownloadVerifyLinks")).Checked = true;
+                ((CheckBox)Field(batch, "chkBatchDownloadClipboardScanVerifyLinks")).Checked = true;
+                ((MenuItem)Field(extended, "mEnqueueClipboardScannerVerifyLinks")).Checked = true;
+                Control url = (Control)Field(main, "txtUrl");
+                url.Text = "unchanged";
+                ListView batchQueue = (ListView)Field(batch, "lvBatchDownloadQueue");
+                ListView extendedQueue = (ListView)Field(extended, "lvQueuedMedia");
+                foreach (string text in rejected) {
+                    Call(main.GetType(), main, "HandleClipboardText", text);
+                    Call(batch.GetType(), batch, "HandleClipboardText", text);
+                    Call(extended.GetType(), extended, "HandleClipboardText", text);
+                    Equal("unchanged", url.Text);
+                    Equal(0, batchQueue.Items.Count);
+                    Equal(0, extendedQueue.Items.Count);
+                }
+                ((ComboBox)Field(batch, "cbBatchDownloadType")).SelectedIndex = 0;
+                Call(batch.GetType(), batch, "HandleClipboardText", "https://example.invalid/video");
+                Equal(1, batchQueue.Items.Count);
+                // Disabling verification retains the intentional manual/extractor-input policy.
+                ((CheckBox)Field(batch, "chkBatchDownloadClipboardScanVerifyLinks")).Checked = false;
+                Call(batch.GetType(), batch, "HandleClipboardText", "example.invalid/video");
+                Equal(2, batchQueue.Items.Count);
             }
         });
         Test("O041.RemoteLanguageNamesStayInsideLanguageDirectory", () => {

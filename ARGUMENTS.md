@@ -48,3 +48,5 @@ Aliases not listed above should not be assumed to exist; unsupported options are
 ### Provider compatibility for GUI-generated arguments
 
 VBR selections 0–9 use their selected quality. Quality 10 is used only by yt-dlp and yt-dlp nightly; the two legacy youtube-dl providers use quality 9 instead of interpreting 10 as a 10 kbps bitrate. Invalid stored VBR selections use quality 0. Extended video remux requires yt-dlp or yt-dlp nightly; a stale remux selection is rejected rather than silently re-encoding or ignoring the selection.
+
+When clipboard verification is enabled, automatic downloading and queueing accept one explicit, well-formed HTTP(S) URL (including generic hosts, IPv6 and IDN hostnames), not schemeless sources, paths, arbitrary dotted text, or multiline text. Manual entry and explicitly disabling clipboard verification retain their existing source-input behavior.

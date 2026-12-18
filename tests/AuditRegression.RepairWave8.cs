@@ -280,6 +280,7 @@ internal static partial class AuditRegression {
                 }
                 Equal(true, Call(custom, null, "SaveYtdlHistory", 1));
                 Set(saved, null, "ConvertCustomArgumentsIndex", 1);
+                Set(saved, null, "downloadType", 2);
                 object[] args = { new[] { PresetHistoryValues[0], "", PresetHistoryValues[0], PresetHistoryValues[1], PresetHistoryValues[2] }, null };
                 Equal(true, Call(custom, null, "TryWriteArgsFile", args));
             }
@@ -291,6 +292,15 @@ internal static partial class AuditRegression {
                 Equal(PresetHistoryValues[1], custom.GetProperty("LastUsedYtdlArgument", All).GetValue(null, null));
                 Equal(PresetHistoryValues[1], custom.GetProperty("LastUsedFfmpegArgument", All).GetValue(null, null));
                 Type main = T("youtube_dl_gui.frmMain");
+                if (mode == "file") {
+                    Equal(1, StaticInt(T("youtube_dl_gui.General"), "SaveCustomArgs"));
+                    using (Form form = (Form)New("youtube_dl_gui.frmMain")) {
+                        Call(main, form, "frmMain_Load", form, EventArgs.Empty);
+                        ComboBox presets = (ComboBox)main.GetField("cbCustomArguments", All).GetValue(form);
+                        Equal(1, presets.SelectedIndex);
+                        Equal(PresetHistoryValues[1], presets.Text);
+                    }
+                }
                 object[] request = { "https://example.invalid/video", null, null };
                 Equal(true, Call(main, null, "TryCreateArgsFileDownload", request));
                 Equal(PresetHistoryValues[1], Get(request[1], "CustomArguments"));
@@ -303,6 +313,12 @@ internal static partial class AuditRegression {
                 object[] corrupt = { "@ytdlgui-history-v1@|invalid base64!", null };
                 Equal(false, Call(custom, null, "TryDecodeHistory", corrupt));
                 Equal(0, ((string[])corrupt[1]).Length);
+                // Restore the exact original file/index for the next fresh
+                // process, now configured for file-backed presets.
+                Set(saved, null, "CustomArgumentsIndex", 1);
+                Set(T("youtube_dl_gui.General"), null, "SaveCustomArgs", 1);
+                object[] args = { new[] { PresetHistoryValues[0], "", PresetHistoryValues[0], PresetHistoryValues[1], PresetHistoryValues[2] }, null };
+                Equal(true, Call(custom, null, "TryWriteArgsFile", args));
             }
             return 0;
         }
@@ -314,9 +330,9 @@ internal static partial class AuditRegression {
         Directory.CreateDirectory(root);
         try {
             File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
-                "[General]\r\nSaveCustomArgs=2\r\n[Saved]\r\nDownloadCustomArguments=--first|--third\r\n" +
+                "[General]\r\nSaveCustomArgs=2\r\nDeleteUpdaterOnStartup=False\r\n[Saved]\r\nDownloadCustomArguments=--first|--third\r\n" +
                 "ConvertCustomArguments=--first|--third\r\nCustomArgumentsIndex=1\r\nConvertCustomArgumentsIndex=1\r\n");
-            foreach (string mode in new[] { "write", "read" }) {
+            foreach (string mode in new[] { "write", "read", "file" }) {
                 using (Process child = Process.Start(new ProcessStartInfo(Self,
                     "--preset-history-child " + Escape(App.Location) + " " + mode) {
                     WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true

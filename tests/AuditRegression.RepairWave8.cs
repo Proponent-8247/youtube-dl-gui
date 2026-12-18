@@ -256,6 +256,79 @@ internal static partial class AuditRegression {
         Equal("ordinary", get("Short"));
     }
 
+    private static readonly string[] PresetHistoryValues = {
+        "--first", "--match-title \"a|b\" --output \"caf\u00e9-\u03bb\"", "--third  "
+    };
+
+    private static int RunPresetHistoryChild(string assemblyPath, string mode) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type custom = T("youtube_dl_gui.CustomArguments");
+            Type saved = T("youtube_dl_gui.Saved");
+            Func<string, string[]> entries = name => ((IEnumerable)custom.GetProperty(name, All).GetValue(null, null)).Cast<string>().ToArray();
+            if (mode == "write") {
+                Equal(2, entries("YtdlArguments").Length);
+                Equal("--first", entries("YtdlArguments")[0]);
+                Equal("--third", entries("YtdlArguments")[1]);
+                // Start with legacy presets, then replace using actual history writers.
+                ((IList)custom.GetProperty("YtdlArguments", All).GetValue(null, null)).Clear();
+                ((IList)custom.GetProperty("FfmpegArguments", All).GetValue(null, null)).Clear();
+                foreach (string preset in PresetHistoryValues) {
+                    Call(custom, null, "AddYtdlArgument", preset, true);
+                    Call(custom, null, "AddFfmpegArgument", preset, true);
+                }
+                Equal(true, Call(custom, null, "SaveYtdlHistory", 1));
+                Set(saved, null, "ConvertCustomArgumentsIndex", 1);
+                object[] args = { new[] { PresetHistoryValues[0], "", PresetHistoryValues[0], PresetHistoryValues[1], PresetHistoryValues[2] }, null };
+                Equal(true, Call(custom, null, "TryWriteArgsFile", args));
+            }
+            else {
+                string[] download = entries("YtdlArguments");
+                string[] conversion = entries("FfmpegArguments");
+                Require(download.SequenceEqual(PresetHistoryValues), "Restored downloader presets changed");
+                Require(conversion.SequenceEqual(PresetHistoryValues), "Restored converter presets changed");
+                Equal(PresetHistoryValues[1], custom.GetProperty("LastUsedYtdlArgument", All).GetValue(null, null));
+                Equal(PresetHistoryValues[1], custom.GetProperty("LastUsedFfmpegArgument", All).GetValue(null, null));
+                Type main = T("youtube_dl_gui.frmMain");
+                object[] request = { "https://example.invalid/video", null, null };
+                Equal(true, Call(main, null, "TryCreateArgsFileDownload", request));
+                Equal(PresetHistoryValues[1], Get(request[1], "CustomArguments"));
+                Set(saved, null, "CustomArgumentsIndex", 99);
+                Equal(false, Call(main, null, "TryCreateArgsFileDownload", request));
+                Equal(null, request[1]);
+                File.WriteAllLines(Path.Combine(Environment.CurrentDirectory, "args.txt"), new[] { "", "--sole", "--sole" });
+                Equal(true, Call(main, null, "TryCreateArgsFileDownload", request));
+                Equal("--sole", Get(request[1], "CustomArguments"));
+                object[] corrupt = { "@ytdlgui-history-v1@|invalid base64!", null };
+                Equal(false, Call(custom, null, "TryDecodeHistory", corrupt));
+                Equal(0, ((string[])corrupt[1]).Length);
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 7; }
+    }
+
+    private static void PresetHistorySurvivesRestartAndTraySelection() {
+        string root = Path.Combine(Environment.CurrentDirectory, "preset-history-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                "[General]\r\nSaveCustomArgs=2\r\n[Saved]\r\nDownloadCustomArguments=--first|--third\r\n" +
+                "ConvertCustomArguments=--first|--third\r\nCustomArgumentsIndex=1\r\nConvertCustomArgumentsIndex=1\r\n");
+            foreach (string mode in new[] { "write", "read" }) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--preset-history-child " + Escape(App.Location) + " " + mode) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                })) {
+                    Require(WaitForHarnessChild(child, 15000), "Preset history child hung");
+                    Equal(0, child.ExitCode);
+                }
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
@@ -316,6 +389,7 @@ internal static partial class AuditRegression {
 
     private static void RunRepairWave8Tests() {
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
+        Test("CONFIG.PresetHistorySurvivesRestartAndTraySelection", PresetHistorySurvivesRestartAndTraySelection);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
         Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);
         Test("CURRENT_O008.UpdaterPartialPathsAreUnique", UpdaterPartialPathsAreUnique);

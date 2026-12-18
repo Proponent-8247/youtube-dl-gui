@@ -180,7 +180,7 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
 
     private void mBatchDownloaderLoadArgsFromSettings_Click(object sender, EventArgs e) {
         if (!Saved.DownloadCustomArguments.IsNullEmptyWhitespace()) {
-            string[] SettingsArguments = Saved.DownloadCustomArguments.Trim('|', ' ').Split('|');
+            string[] SettingsArguments = CustomArguments.ReadHistory(Saved.DownloadCustomArguments);
             cbArguments.Items.AddRange(SettingsArguments);
             if (Saved.CustomArgumentsIndex > -1 && Saved.CustomArgumentsIndex < SettingsArguments.Length) {
                 cbArguments.Text = SettingsArguments[Saved.CustomArgumentsIndex];
@@ -197,10 +197,10 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
             Log.MessageBox(ArgsReadError);
             return;
         }
-        cbArguments.Items.AddRange(ArgsFileArguments);
-        if (Saved.CustomArgumentsIndex > -1 && Saved.CustomArgumentsIndex < cbArguments.Items.Count) {
-            cbArguments.SelectedIndex = Saved.CustomArgumentsIndex;
-        }
+        string[] presets = CustomArguments.NormalizeHistory(ArgsFileArguments);
+        cbArguments.Items.AddRange(presets);
+        if (Saved.CustomArgumentsIndex > -1 && Saved.CustomArgumentsIndex < presets.Length)
+            cbArguments.Text = presets[Saved.CustomArgumentsIndex];
     }
 
     private void mBatchDownloaderLoadArgsFromFile_Click(object sender, EventArgs e) {

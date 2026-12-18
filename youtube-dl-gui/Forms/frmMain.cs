@@ -203,8 +203,8 @@ public partial class frmMain : LocalizedForm {
                 Saved.CustomArgumentsIndex = CustomArgumentsIndex;
                 break;
             case 2:
-                Saved.DownloadCustomArguments = string.Join("|", CustomArguments.YtdlArguments);
-                Saved.CustomArgumentsIndex = CustomArgumentsIndex;
+                if (!CustomArguments.SaveYtdlHistory(CustomArgumentsIndex))
+                    Log.MessageBox("The saved custom argument history is invalid and was not overwritten.");
                 break;
         }
 
@@ -598,30 +598,39 @@ public partial class frmMain : LocalizedForm {
         frmDownloader Downloader = new(NewInfo);
         Downloader.Show();
     }
-    private void cmTrayDownloadCustomTxt_Click(object sender, EventArgs e) {
-        if (!TryGetClipboardText(out string ClipboardText)) {
-            return;
-        }
-
+    internal static bool TryCreateArgsFileDownload(string source, out DownloadInfo? info, out string error) {
+        info = null;
         if (!System.IO.File.Exists(CustomArguments.ArgsFilePath)) {
-            Log.MessageBox(Language.dlgMainArgsTxtDoesntExist);
-            return;
+            error = Language.dlgMainArgsTxtDoesntExist;
+            return false;
         }
-        if (!CustomArguments.TryReadArgsFile(out string[] ArgsFileArguments, out string ArgsReadError)) {
-            Log.Write(ArgsReadError);
-            Log.MessageBox(ArgsReadError);
-            return;
+        if (!CustomArguments.TryReadArgsFile(out string[] raw, out error)) return false;
+        string[] presets = CustomArguments.NormalizeHistory(raw);
+        if (presets.Length == 0) {
+            error = Language.dlgMainArgsTxtIsEmpty;
+            return false;
         }
-        if (ArgsFileArguments.Length == 0 || string.IsNullOrEmpty(string.Join(string.Empty, ArgsFileArguments))) {
-            Log.MessageBox(Language.dlgMainArgsTxtIsEmpty);
-            return;
+        int index = Saved.CustomArgumentsIndex;
+        if (index < 0 || index >= presets.Length) {
+            // A sole preset is unambiguous; never silently run another preset.
+            if (presets.Length == 1) index = 0;
+            else {
+                error = "Select and save a valid custom argument preset before downloading from args.txt.";
+                return false;
+            }
         }
+        info = new DownloadInfo(source) { CustomArguments = presets[index], Type = DownloadType.Custom };
+        return true;
+    }
 
-        DownloadInfo NewInfo = new(ClipboardText) {
-            CustomArguments = ArgsFileArguments[0],
-            Type = DownloadType.Custom,
-        };
-        frmDownloader Downloader = new(NewInfo);
+    private void cmTrayDownloadCustomTxt_Click(object sender, EventArgs e) {
+        if (!TryGetClipboardText(out string ClipboardText)) return;
+        if (!TryCreateArgsFileDownload(ClipboardText, out DownloadInfo? info, out string error)) {
+            Log.Write(error);
+            Log.MessageBox(error);
+            return;
+        }
+        frmDownloader Downloader = new(info!);
         Downloader.Show();
     }
     private void cmTrayDownloadCustomSettings_Click(object sender, EventArgs e) {
@@ -634,7 +643,7 @@ public partial class frmMain : LocalizedForm {
             return;
         }
 
-        string[] SettingsArguments = Saved.DownloadCustomArguments.Trim('|', ' ').Split('|');
+        string[] SettingsArguments = CustomArguments.ReadHistory(Saved.DownloadCustomArguments);
         if (Saved.CustomArgumentsIndex >= SettingsArguments.Length || SettingsArguments[Saved.CustomArgumentsIndex].IsNullEmptyWhitespace()) {
             Log.MessageBox(Language.dlgMainArgsNoneSaved);
             return;

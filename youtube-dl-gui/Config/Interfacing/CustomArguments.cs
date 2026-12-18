@@ -74,6 +74,56 @@ internal static class CustomArguments {
         }
     }
 
+    // Versioned ASCII storage preserves separators, whitespace and Unicode
+    // even when Windows uses an ANSI profile file. This is not encryption.
+    private const string HistoryPrefix = "@ytdlgui-history-v1@|";
+    private static readonly UTF8Encoding HistoryEncoding = new(false, true);
+
+    internal static string[] NormalizeHistory(IEnumerable<string> values) =>
+        values.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.Ordinal).ToArray();
+
+    internal static string EncodeHistory(IEnumerable<string> values) =>
+        HistoryPrefix + string.Join("|", NormalizeHistory(values)
+            .Select(value => Convert.ToBase64String(HistoryEncoding.GetBytes(value))));
+
+    internal static bool TryDecodeHistory(string stored, out string[] values) {
+        values = [];
+        if (string.IsNullOrWhiteSpace(stored)) return true;
+        if (!stored.StartsWith(HistoryPrefix, StringComparison.Ordinal)) {
+            values = NormalizeHistory(stored.Trim('|', ' ').Split('|'));
+            return true;
+        }
+        string payload = stored.Substring(HistoryPrefix.Length);
+        if (payload.Length == 0) return true;
+        try {
+            string[] decoded = payload.Split('|')
+                .Select(value => HistoryEncoding.GetString(Convert.FromBase64String(value))).ToArray();
+            if (decoded.Any(string.IsNullOrWhiteSpace)) return false;
+            values = NormalizeHistory(decoded);
+            return true;
+        }
+        catch (FormatException) { return false; }
+        catch (DecoderFallbackException) { return false; }
+    }
+
+    internal static string[] ReadHistory(string stored) {
+        if (TryDecodeHistory(stored, out string[] values)) return values;
+        Log.Write("Invalid encoded custom argument history; no saved arguments were loaded.");
+        return [];
+    }
+
+    internal static bool SaveYtdlHistory(int index) {
+        if (!TryDecodeHistory(Saved.DownloadCustomArguments, out _)) {
+            Log.Write("Invalid encoded custom argument history was preserved; back up and repair the saved value before saving.");
+            return false;
+        }
+        string[] values = NormalizeHistory(YtdlArguments);
+        string? selected = index >= 0 && index < YtdlArguments.Count ? YtdlArguments[index] : null;
+        Saved.DownloadCustomArguments = EncodeHistory(values);
+        Saved.CustomArgumentsIndex = selected is null ? -1 : Array.IndexOf(values, selected);
+        return true;
+    }
+
     static CustomArguments() {
         string[] YtdlArgs = [];
         switch (General.SaveCustomArgs) {
@@ -83,16 +133,11 @@ internal static class CustomArguments {
                 }
                 break;
             case 2 when !Saved.DownloadCustomArguments.IsNullEmptyWhitespace():
-                YtdlArgs = Saved.DownloadCustomArguments.Trim('|', ' ').Split('|');
+                YtdlArgs = ReadHistory(Saved.DownloadCustomArguments);
                 break;
         }
         if (YtdlArgs.Length > 0) {
-            HashSet<string> Arguments = [];
-            YtdlArgs.For((Arg) => {
-                if (!Arg.IsNullEmptyWhitespace() && Arguments.Add(Arg)) {
-                    YtdlArguments.Add(Arg);
-                }
-            });
+            YtdlArguments.AddRange(NormalizeHistory(YtdlArgs));
 
             int Index = Saved.CustomArgumentsIndex;
             if (Index > -1 && Index < YtdlArguments.Count)
@@ -100,13 +145,7 @@ internal static class CustomArguments {
         }
 
         if (!Saved.ConvertCustomArguments.IsNullEmptyWhitespace()) {
-            HashSet<string> Arguments = [];
-            string[] Args = Saved.ConvertCustomArguments.Trim('|', ' ').Split('|');
-            Args.For((Arg) => {
-                if (!Arg.IsNullEmptyWhitespace() && Arguments.Add(Arg)) {
-                    FfmpegArguments.Add(Arg);
-                }
-            });
+            FfmpegArguments.AddRange(ReadHistory(Saved.ConvertCustomArguments));
 
             int Index = Saved.ConvertCustomArgumentsIndex;
             if (Index > -1 && Index < FfmpegArguments.Count)
@@ -143,8 +182,11 @@ internal static class CustomArguments {
     /// </param>
     public static void AddFfmpegArgument(string Arg, bool SetAsLastUsed) {
         if (!FfmpegArguments.Contains(Arg)) {
+            if (TryDecodeHistory(Saved.ConvertCustomArguments, out _))
+                Saved.ConvertCustomArguments = EncodeHistory(FfmpegArguments.Concat(new[] { Arg }));
+            else
+                Log.Write("Invalid encoded converter history was preserved; back up and repair the saved value before saving.");
             FfmpegArguments.Add(Arg);
-            Saved.ConvertCustomArguments += "|" + Arg;
         }
 
         if (SetAsLastUsed)

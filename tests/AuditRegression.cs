@@ -135,6 +135,8 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 3 && args[0] == "--preset-history-child")
+            return RunPresetHistoryChild(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--history-pending-child")
             return RunHistoryPendingChild(args[1]);
         if (args.Length == 4 && args[0] == "--updater-fatal-child")

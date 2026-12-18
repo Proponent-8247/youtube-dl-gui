@@ -2,6 +2,7 @@
 namespace youtube_dl_gui;
 using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 
@@ -9,10 +10,35 @@ using System.Text;
 [SuppressMessage("Style", "IDE0060:Remove unused parameter", Justification = "<Pending>")]
 internal static class IniProvider {
     private const string EmptyString = "${empty_key_value}$";
-    private const int MaxReadCapacity = 1024 * 1024;
+    // The native profile parser can wrap a length above 65535 instead of
+    // reporting a full caller buffer. Keep every physical line below that limit.
+    private const int MaxLineCharacters = 32767;
+    private const int MaxReadCapacity = MaxLineCharacters + 2;
     public static readonly string IniPath = Environment.CurrentDirectory + "\\youtube-dl-gui.ini";
 
+    private static void ValidateProfileLines() {
+        try {
+            using FileStream file = new(IniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (file.Length <= MaxLineCharacters) return;
+            using StreamReader reader = new(file, Encoding.Default, true);
+            char[] buffer = new char[4096];
+            int length = 0;
+            int count;
+            while ((count = reader.Read(buffer, 0, buffer.Length)) != 0) {
+                for (int i = 0; i < count; i++) {
+                    if (buffer[i] is '\r' or '\n') length = 0;
+                    else if (++length > MaxLineCharacters)
+                        throw new IOException($"INI file {IniPath} contains a line exceeding {MaxLineCharacters} characters. Back up and correct the oversized entry before retrying.");
+                }
+            }
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+    }
+
     private static bool InternalKeyExists(string Key, [NotNullWhen(true)] out string? Value, string? Section = null) {
+        // Validate preexisting/manual INIs too: their native read could wrap.
+        ValidateProfileLines();
         int capacity = 1024;
         while (true) {
             StringBuilder readValue = new(capacity);
@@ -28,13 +54,13 @@ internal static class IniProvider {
         Value = Value != EmptyString && !Value.IsNullEmptyWhitespace() ? Value : null;
         return Value is not null;
     }
-    private static string InternalWriteString(string Key, string Value, string? Section = null) {
-        if (Value.Length >= MaxReadCapacity - 1)
-            throw new System.IO.IOException($"INI key {Key} exceeds the supported value length.");
+    private static void InternalWriteString(string Key, string? Value, string? Section = null) {
+        // Null retains WritePrivateProfileString's existing delete-key semantics.
+        if (Value is not null && Value.Length > MaxLineCharacters - Key.Length - 1)
+            throw new IOException($"INI key {Key} exceeds the supported line length of {MaxLineCharacters} characters.");
         if (NativeMethods.WritePrivateProfileString(Section ?? Language.ApplicationName, Key, Value, IniPath) == 0) {
             throw new System.IO.IOException($"Unable to write INI key {Key} to {IniPath}.");
         }
-        return Value;
     }
 
     public static string Read(string Value, string Default, string? Section = null, [CallerArgumentExpression(nameof(Value))] string Key = null!) {

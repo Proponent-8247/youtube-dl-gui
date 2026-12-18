@@ -223,15 +223,36 @@ internal static partial class AuditRegression {
             catch (TargetInvocationException e) { throw e.InnerException; }
         };
         Func<string, string> get = key => (string)read.Invoke(null, new object[] { "", "default", section, key });
-        string large = string.Concat(Enumerable.Repeat("--match-title a|b ", 5000)) + "--final-option";
+        string large = string.Concat(Enumerable.Repeat("--match-title a|b ", 1500)) + "--final-option";
         put("Long", large);
-        Equal(large, get("Long"));
+        string restored = get("Long");
+        Require(restored == large, "INI long value changed: expected " + large.Length + ", read " + restored.Length);
         put("Short", "ordinary");
         Equal("ordinary", get("Short"));
         put("Empty", "");
         Equal("default", get("Empty"));
         Equal("default", get("Missing"));
-        Throws<IOException>(() => put("Short", new string('x', 1024 * 1024 - 1)));
+        put("DeleteMe", "present");
+        put("DeleteMe", null);
+        Equal("default", get("DeleteMe"));
+        Throws<IOException>(() => put("Short", new string('x', 90014)));
+        Equal("ordinary", get("Short"));
+
+        // Exercise an actual old/manually-created oversized value, not only
+        // the new write guard. The Windows profile API may wrap its length.
+        string iniPath = (string)ini.GetField("IniPath", All).GetValue(null);
+        byte[] previous = File.ReadAllBytes(iniPath);
+        try {
+            File.AppendAllText(iniPath, "\r\n[AuditOversizedLegacy]\r\nValue=" + new string('x', 90014) + "\r\n");
+            try {
+                read.Invoke(null, new object[] { "", "default", "AuditOversizedLegacy", "Value" });
+                throw new Exception("Accepted an oversized legacy profile line");
+            }
+            catch (TargetInvocationException e) {
+                Require(e.InnerException is IOException, "Oversized legacy input did not fail closed");
+            }
+        }
+        finally { File.WriteAllBytes(iniPath, previous); }
         Equal("ordinary", get("Short"));
     }
 

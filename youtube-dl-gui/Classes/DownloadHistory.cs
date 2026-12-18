@@ -197,7 +197,7 @@ internal sealed class DownloadHistoryProviderLaunch : IDisposable {
         // when history is disabled. Never start a protected process without
         // the same lease and directory guards it will use for its lifetime.
         if (CancellationRequested() || (Execution is not null && Lease is null)) return false;
-        if (!process.Start()) throw new InvalidOperationException("The provider process did not start.");
+        if (!DownloadHistory.TryStartProvider(process, Execution, CancellationRequested)) return false;
         Started = true;
         return true;
     }
@@ -211,6 +211,7 @@ internal sealed class DownloadHistoryProviderLaunch : IDisposable {
 }
 
 internal sealed class DownloadHistorySettingsSnapshot {
+    internal bool SettingsCommitPending { get; init; }
     internal bool Enabled { get; init; }
     internal string ArchivePath { get; init; } = string.Empty;
     internal bool KeepBackup { get; init; }
@@ -431,6 +432,12 @@ internal static class DownloadHistory {
     private static string[] PreparedArchiveFloor = Array.Empty<string>();
     private static DownloadHistoryReport LastReportInternal = new() { State = DownloadHistoryState.Disabled };
 
+    // Written before any dependent setting and cleared only after a complete
+    // commit or rollback. Old INIs without the key remain compatible.
+    private const string SettingsCommitPendingKey = "SettingsCommitPending";
+    private const string SettingsCommitInterruptedMessage = "Download History settings were interrupted and may be inconsistent. Downloads and history changes are blocked. Close the application, restore a known-good [DownloadHistory] INI section, then restart and validate the archive. Do not simply clear the pending marker.";
+    private static volatile bool fSettingsCommitPending = !string.Equals(
+        IniProvider.Read(string.Empty, "False", ConfigName, SettingsCommitPendingKey), "False", StringComparison.OrdinalIgnoreCase);
     private static bool fEnabled = IniProvider.Read(false, false, ConfigName, nameof(Enabled));
     private static string fArchivePath = IniProvider.Read(string.Empty, string.Empty, ConfigName, nameof(ArchivePath));
     private static bool fKeepBackup = IniProvider.Read(false, true, ConfigName, nameof(KeepBackup));
@@ -642,9 +649,20 @@ internal static class DownloadHistory {
 
     public static string InventoryRoots => fInventoryRoots;
 
-    public static DownloadHistoryReport LastReport => LastReportInternal;
+    public static DownloadHistoryReport LastReport => fSettingsCommitPending ? InterruptedSettingsReport() : LastReportInternal;
+
+    private static DownloadHistoryReport InterruptedSettingsReport() => new() {
+        State = DownloadHistoryState.Unsafe,
+        CanReconcile = false,
+        Message = SettingsCommitInterruptedMessage
+    };
+
+    private static void ThrowIfSettingsCommitPending() {
+        if (fSettingsCommitPending) throw new InvalidOperationException(SettingsCommitInterruptedMessage);
+    }
 
     public static DownloadHistorySettingsSnapshot CaptureSettings() => new() {
+        SettingsCommitPending = fSettingsCommitPending,
         Enabled = fEnabled,
         ArchivePath = fArchivePath,
         KeepBackup = fKeepBackup,
@@ -661,32 +679,33 @@ internal static class DownloadHistory {
     };
 
     public static void RestoreSettings(DownloadHistorySettingsSnapshot snapshot) {
-        fEnabled = snapshot.Enabled;
-        fArchivePath = snapshot.ArchivePath;
-        fKeepBackup = snapshot.KeepBackup;
-        fFailIfUnavailable = snapshot.FailIfUnavailable;
-        fEverEnabled = snapshot.EverEnabled;
-        fNeedsReconciliation = snapshot.NeedsReconciliation;
-        fBoundLibraryRoot = snapshot.BoundLibraryRoot;
-        fBoundArchivePath = snapshot.BoundArchivePath;
-        fInventoryRoots = snapshot.InventoryRoots;
-        PreparedKey = snapshot.PreparedKey;
-        PreparedArchiveFloorPath = snapshot.PreparedArchiveFloorPath;
-        PreparedArchiveFloor = snapshot.PreparedArchiveFloor;
-        LastReportInternal = snapshot.LastReport;
-        IniProvider.Write(fEnabled, ConfigName, nameof(Enabled));
-        IniProvider.Write(fArchivePath, ConfigName, nameof(ArchivePath));
-        IniProvider.Write(fKeepBackup, ConfigName, nameof(KeepBackup));
-        IniProvider.Write(fFailIfUnavailable, ConfigName, nameof(FailIfUnavailable));
-        IniProvider.Write(fEverEnabled, ConfigName, nameof(EverEnabled));
-        IniProvider.Write(fNeedsReconciliation, ConfigName, nameof(NeedsReconciliation));
-        IniProvider.Write(fBoundLibraryRoot, ConfigName, nameof(BoundLibraryRoot));
-        IniProvider.Write(fBoundArchivePath, ConfigName, nameof(BoundArchivePath));
-        IniProvider.Write(fInventoryRoots, ConfigName, nameof(InventoryRoots));
+        lock (Sync) {
+            if (snapshot.SettingsCommitPending) throw new InvalidOperationException(SettingsCommitInterruptedMessage);
+            // Only publish a known-good snapshot in memory after the complete
+            // durable settings write. The regression harness uses this to restore
+            // its isolated configuration; normal UI commits use CommitSettings.
+            PersistSettingsFailClosed(snapshot.Enabled, snapshot.ArchivePath, snapshot.KeepBackup,
+                snapshot.FailIfUnavailable, snapshot.EverEnabled, snapshot.NeedsReconciliation,
+                snapshot.BoundLibraryRoot, snapshot.BoundArchivePath, snapshot.InventoryRoots);
+            fEnabled = snapshot.Enabled;
+            fArchivePath = snapshot.ArchivePath;
+            fKeepBackup = snapshot.KeepBackup;
+            fFailIfUnavailable = snapshot.FailIfUnavailable;
+            fEverEnabled = snapshot.EverEnabled;
+            fNeedsReconciliation = snapshot.NeedsReconciliation;
+            fBoundLibraryRoot = snapshot.BoundLibraryRoot;
+            fBoundArchivePath = snapshot.BoundArchivePath;
+            fInventoryRoots = snapshot.InventoryRoots;
+            PreparedKey = snapshot.PreparedKey;
+            PreparedArchiveFloorPath = snapshot.PreparedArchiveFloorPath;
+            PreparedArchiveFloor = snapshot.PreparedArchiveFloor;
+            LastReportInternal = snapshot.LastReport;
+        }
     }
 
     public static void ResetHistory() {
         lock (Sync) {
+            ThrowIfSettingsCommitPending();
             if (Enabled) throw new InvalidOperationException("Disable Download History before resetting it.");
             // A configured future archive is not proof of ownership. Only a successful
             // enable/reconciliation establishes the durable bound archive.
@@ -723,13 +742,14 @@ internal static class DownloadHistory {
     }
 
     public static void RefreshBackupAfterRun() {
-        if (!Enabled) return;
+        if (fSettingsCommitPending || !Enabled) return;
         string archive = EffectiveArchivePath;
         using DownloadHistoryLease lease = AcquireArchiveLease(archive);
         RefreshBackupAfterRun(archive, KeepBackup);
     }
 
     internal static void RefreshBackupAfterRun(string archive, bool keepBackup) {
+        if (fSettingsCommitPending) return;
         try {
             HashSet<string> entries = new(StringComparer.Ordinal);
             if (!TryReadArchive(archive, entries, out string error)) {
@@ -1139,6 +1159,11 @@ internal static class DownloadHistory {
             archiveArguments = string.Empty;
             error = string.Empty;
             execution = null;
+            if (fSettingsCommitPending) {
+                LastReportInternal = InterruptedSettingsReport();
+                error = SettingsCommitInterruptedMessage;
+                return false;
+            }
             if (!Enabled) {
                 LastReportInternal = DisabledReport();
                 return true;
@@ -1469,7 +1494,24 @@ internal static class DownloadHistory {
         Message = "Download History cannot " + operation + " while another protected download or history operation is using this archive. Try again after the active operation finishes."
     };
 
+    internal static bool TryStartProvider(Process process, DownloadHistoryExecution? execution, Func<bool> cancellationRequested) {
+        lock (Sync) {
+            if (cancellationRequested()) return false;
+            ThrowIfSettingsCommitPending();
+            // A command generated while protection was off cannot silently
+            // start after protection is enabled. Check again immediately
+            // before starting, including for already prepared unprotected work.
+            if (execution is null) {
+                if (fEnabled) throw new InvalidOperationException("Download History was enabled after this command was prepared. Regenerate the command before starting the download.");
+            }
+            else ValidatePreparedExecution(execution.ArchivePath, execution.KeepBackup);
+            if (!process.Start()) throw new InvalidOperationException("The provider process did not start.");
+            return true;
+        }
+    }
+
     private static void ValidatePreparedExecution(string archivePath, bool keepBackup) {
+        ThrowIfSettingsCommitPending();
         if (!fEnabled) {
             throw new InvalidOperationException("Download History was disabled after this download command was prepared. Regenerate the command before starting the download.");
         }
@@ -1536,6 +1578,7 @@ internal static class DownloadHistory {
     }
 
     public static DownloadHistoryReport AnalyzeLibrary() {
+        if (fSettingsCommitPending) return InterruptedSettingsReport();
         if (!Enabled) {
             LastReportInternal = DisabledReport();
             return LastReportInternal;
@@ -1549,6 +1592,7 @@ internal static class DownloadHistory {
 
     public static DownloadHistoryReport AnalyzeLibrary(string configuredArchivePath, string configuredInventoryRoots) {
         lock (Sync) {
+            if (fSettingsCommitPending) return InterruptedSettingsReport();
             if (!TryResolvePaths(configuredArchivePath, out string libraryRoot, out string archive, out DownloadHistoryReport? pathError)) {
                 return pathError!;
             }
@@ -1564,6 +1608,7 @@ internal static class DownloadHistory {
 
     public static DownloadHistoryReport ReconcileLibrary(string configuredArchivePath, bool keepBackup, bool allowMigration, string configuredInventoryRoots) {
         lock (Sync) {
+            if (fSettingsCommitPending) return InterruptedSettingsReport();
             if (!TryResolvePaths(configuredArchivePath, out string libraryRoot, out string archive, out DownloadHistoryReport? pathError)) {
                 return pathError!;
             }
@@ -1583,6 +1628,7 @@ internal static class DownloadHistory {
 
     public static DownloadHistoryReport RebuildLibrary(string configuredArchivePath, bool keepBackup, bool allowMigration, string configuredInventoryRoots) {
         lock (Sync) {
+            if (fSettingsCommitPending) return InterruptedSettingsReport();
             if (!TryResolvePaths(configuredArchivePath, out string libraryRoot, out string archive, out DownloadHistoryReport? pathError)) {
                 return pathError!;
             }
@@ -1599,24 +1645,49 @@ internal static class DownloadHistory {
     }
 
     private static void PersistSettingsFailClosed(bool enabled, string archivePath, bool keepBackup, bool failIfUnavailable,
-        bool everEnabled, bool needsReconciliation, string boundLibraryRoot, string boundArchivePath, string inventoryRoots) {
+        bool everEnabled, bool needsReconciliation, string boundLibraryRoot, string boundArchivePath, string inventoryRoots,
+        Action<string>? beforeWrite = null) {
+        // Keep the in-memory latch set even if storage subsequently refuses
+        // rollback. A restart sees the durable marker if dependent writes began.
+        fSettingsCommitPending = true;
+        beforeWrite?.Invoke(SettingsCommitPendingKey);
+        IniProvider.Write(true, ConfigName, SettingsCommitPendingKey);
+        beforeWrite?.Invoke(nameof(Enabled));
         IniProvider.Write(false, ConfigName, nameof(Enabled));
+        beforeWrite?.Invoke(nameof(ArchivePath));
         IniProvider.Write(archivePath, ConfigName, nameof(ArchivePath));
+        beforeWrite?.Invoke(nameof(KeepBackup));
         IniProvider.Write(keepBackup, ConfigName, nameof(KeepBackup));
+        beforeWrite?.Invoke(nameof(FailIfUnavailable));
         IniProvider.Write(failIfUnavailable, ConfigName, nameof(FailIfUnavailable));
+        beforeWrite?.Invoke(nameof(EverEnabled));
         IniProvider.Write(everEnabled, ConfigName, nameof(EverEnabled));
+        beforeWrite?.Invoke(nameof(NeedsReconciliation));
         IniProvider.Write(needsReconciliation, ConfigName, nameof(NeedsReconciliation));
+        beforeWrite?.Invoke(nameof(BoundLibraryRoot));
         IniProvider.Write(boundLibraryRoot, ConfigName, nameof(BoundLibraryRoot));
+        beforeWrite?.Invoke(nameof(BoundArchivePath));
         IniProvider.Write(boundArchivePath, ConfigName, nameof(BoundArchivePath));
+        beforeWrite?.Invoke(nameof(InventoryRoots));
         IniProvider.Write(inventoryRoots, ConfigName, nameof(InventoryRoots));
+        beforeWrite?.Invoke(nameof(Enabled));
         IniProvider.Write(enabled, ConfigName, nameof(Enabled));
+        beforeWrite?.Invoke(SettingsCommitPendingKey);
+        IniProvider.Write(false, ConfigName, SettingsCommitPendingKey);
+        fSettingsCommitPending = false;
     }
 
     public static void CommitSettings(bool enabled, string configuredArchivePath, bool keepBackup, DownloadHistoryReport? preparedReport) =>
         CommitSettings(enabled, configuredArchivePath, keepBackup, preparedReport, fInventoryRoots);
 
-    public static void CommitSettings(bool enabled, string configuredArchivePath, bool keepBackup, DownloadHistoryReport? preparedReport, string configuredInventoryRoots) {
+    public static void CommitSettings(bool enabled, string configuredArchivePath, bool keepBackup, DownloadHistoryReport? preparedReport, string configuredInventoryRoots) =>
+        CommitSettingsCore(enabled, configuredArchivePath, keepBackup, preparedReport, configuredInventoryRoots, null);
+
+    // Per-operation fault injection seam. Normal callers never supply a hook;
+    // the harness injects failures before real INI writes and reads back disk.
+    private static void CommitSettingsCore(bool enabled, string configuredArchivePath, bool keepBackup, DownloadHistoryReport? preparedReport, string configuredInventoryRoots, Action<string>? beforeWrite) {
         lock (Sync) {
+            ThrowIfSettingsCommitPending();
             configuredArchivePath ??= string.Empty;
             if (!enabled) ValidateDisabledArchiveBinding(configuredArchivePath);
             string normalizedInventoryRoots;
@@ -1704,14 +1775,18 @@ internal static class DownloadHistory {
 
             try {
                 PersistSettingsFailClosed(enabled, configuredArchivePath, keepBackup, true,
-                    nextEverEnabled, nextNeedsReconciliation, nextBoundLibraryRoot, nextBoundArchivePath, normalizedInventoryRoots);
+                    nextEverEnabled, nextNeedsReconciliation, nextBoundLibraryRoot, nextBoundArchivePath, normalizedInventoryRoots, beforeWrite);
             }
-            catch {
+            catch (Exception commitError) {
                 try {
                     PersistSettingsFailClosed(oldEnabled, oldArchivePath, oldKeepBackup, oldFailIfUnavailable,
-                        oldEverEnabled, oldNeedsReconciliation, oldBoundLibraryRoot, oldBoundArchivePath, oldInventoryRoots);
+                        oldEverEnabled, oldNeedsReconciliation, oldBoundLibraryRoot, oldBoundArchivePath, oldInventoryRoots, beforeWrite);
                 }
-                catch { }
+                catch (Exception rollbackError) {
+                    PreparedKey = null;
+                    LastReportInternal = InterruptedSettingsReport();
+                    throw new InvalidOperationException(SettingsCommitInterruptedMessage, new AggregateException(commitError, rollbackError));
+                }
                 throw;
             }
 
@@ -1742,6 +1817,7 @@ internal static class DownloadHistory {
 
     public static DownloadHistoryReport ValidateAndReconcile(bool force, bool allowMigration = false) {
         lock (Sync) {
+            if (fSettingsCommitPending) return LastReportInternal = InterruptedSettingsReport();
             if (!Enabled) {
                 LastReportInternal = DisabledReport();
                 return LastReportInternal;

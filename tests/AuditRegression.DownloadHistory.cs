@@ -34,6 +34,7 @@ internal static partial class AuditRegression {
             Set(downloads, null, "fileNameSchema", "%(title)s-%(id)s.%(ext)s");
             Set(downloads, null, "YtdlType", 0); // yt-dlp
 
+            history.GetField("fSettingsCommitPending", All).SetValue(null, false);
             history.GetField("fEnabled", All).SetValue(null, false);
             history.GetField("fArchivePath", All).SetValue(null, string.Empty);
             history.GetField("fKeepBackup", All).SetValue(null, true);
@@ -4236,7 +4237,116 @@ internal static partial class AuditRegression {
     }
 
 
+    private static string HistoryIniValue(string key) {
+        Type ini = T("youtube_dl_gui.IniProvider");
+        MethodInfo read = ini.GetMethod("Read", All, null,
+            new[] { typeof(string), typeof(string), typeof(string), typeof(string) }, null);
+        return (string)read.Invoke(null, new object[] { "", "<missing>", "DownloadHistory", key });
+    }
+
+    private static string HistoryIniSnapshot() {
+        return string.Join("\n", new[] { "SettingsCommitPending", "Enabled", "ArchivePath", "KeepBackup",
+            "FailIfUnavailable", "EverEnabled", "NeedsReconciliation", "BoundLibraryRoot",
+            "BoundArchivePath", "InventoryRoots" }.Select(key => key + "=" + HistoryIniValue(key)));
+    }
+
+    private static int RunHistoryPendingChild(string assemblyPath) {
+        App = Assembly.LoadFrom(assemblyPath);
+        Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+        string args, error;
+        object execution;
+        bool generated = DownloadHistoryArguments(T("youtube_dl_gui.DownloadHistory"), "%(id)s.%(ext)s", null, out args, out error, out execution);
+        return !generated && execution == null && string.IsNullOrEmpty(args) &&
+            error.IndexOf("interrupted", StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : 9;
+    }
+
+    private static void DownloadHistoryActualSettingsWriteFailures() {
+        string[] sequence = { "SettingsCommitPending", "Enabled", "ArchivePath", "KeepBackup",
+            "FailIfUnavailable", "EverEnabled", "NeedsReconciliation", "BoundLibraryRoot",
+            "BoundArchivePath", "InventoryRoots", "Enabled", "SettingsCommitPending" };
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            object prepared = DownloadHistoryReconcile(fixture, string.Empty, true);
+            Call(fixture.History, null, "CommitSettings", false, string.Empty, true, null);
+            foreach (bool initiallyEnabled in new[] { false, true }) {
+                if (initiallyEnabled) DownloadHistoryEnable(fixture, string.Empty);
+                object knownGood = Call(fixture.History, null, "CaptureSettings");
+                string baseline = HistoryIniSnapshot();
+                Equal("False", HistoryIniValue("SettingsCommitPending"));
+
+                foreach (bool persistent in new[] { false, true }) {
+                    for (int failAt = 0; failAt < sequence.Length; failAt++) {
+                        int writes = 0;
+                        Action<string> inject = key => {
+                            int index = writes++;
+                            // Only inspect the first transaction. A rollback has
+                            // its own complete marker/guard sequence.
+                            if (index < sequence.Length && index <= failAt) {
+                                Equal(sequence[index], key);
+                                if (index > 0) Equal("True", HistoryIniValue("SettingsCommitPending"));
+                                if (index >= 2 && index <= 10) Equal("False", HistoryIniValue("Enabled"));
+                            }
+                            if (index == failAt || (persistent && index > failAt)) throw new IOException("Injected INI write failure: " + key);
+                        };
+                        Action commit = () => Call(fixture.History, null, "CommitSettingsCore", !initiallyEnabled,
+                            string.Empty, false, initiallyEnabled ? null : prepared, string.Empty, inject);
+                        try {
+                            if (!persistent) {
+                                Throws<IOException>(commit);
+                                Equal(baseline, HistoryIniSnapshot());
+                                Equal(initiallyEnabled, fixture.History.GetProperty("Enabled", All).GetValue(null, null));
+                                Equal(false, fixture.History.GetField("fSettingsCommitPending", All).GetValue(null));
+                                Equal(failAt + 1 + sequence.Length, writes);
+                            }
+                            else {
+                                Throws<InvalidOperationException>(commit);
+                                Equal(true, fixture.History.GetField("fSettingsCommitPending", All).GetValue(null));
+                                Equal(failAt == 0 ? "False" : "True", HistoryIniValue("SettingsCommitPending"));
+                                Equal(failAt + 2, writes);
+                                string args, error;
+                                object execution;
+                                Equal(false, DownloadHistoryArguments(fixture.History, "%(id)s.%(ext)s", null, out args, out error, out execution));
+                                Equal(null, execution);
+                                Require(error.IndexOf("interrupted", StringComparison.OrdinalIgnoreCase) >= 0, "Pending commit refusal was not actionable");
+                                Throws<InvalidOperationException>(() => Call(fixture.History, null, "ResetHistory"));
+                                Equal("Unsafe", DownloadHistoryStateName(Call(fixture.History, null, "RebuildLibrary", string.Empty, true, false)));
+                                string marker = Path.Combine(fixture.Root, "pending-start.pid");
+                                using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", null, (Func<bool>)(() => false)))
+                                using (var provider = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                                    Throws<InvalidOperationException>(() => Call(launch.GetType(), launch, "TryStart", provider));
+                                    Require(!File.Exists(marker), "Interrupted history commit allowed an unprotected process start");
+                                }
+                                if (failAt == 5 || failAt == 11) {
+                                    // Fresh process reads the actual partially committed INI.
+                                    System.Diagnostics.Process child = null;
+                                    try {
+                                        child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Self,
+                                            "--history-pending-child " + Escape(App.Location)) {
+                                            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Environment.CurrentDirectory
+                                        });
+                                        Require(child != null && WaitForHarnessChild(child, 10000), "Pending-settings child did not exit");
+                                        Equal(0, child.ExitCode);
+                                    }
+                                    finally {
+                                        StopHarnessProcess(child);
+                                        if (child != null) child.Dispose();
+                                    }
+                                }
+                            }
+                        }
+                        finally {
+                            // Explicitly restore an already captured, complete baseline;
+                            // no production auto-recovery from ambiguous settings.
+                            Call(fixture.History, null, "RestoreSettings", knownGood);
+                        }
+                        Equal(baseline, HistoryIniSnapshot());
+                    }
+                }
+            }
+        }
+    }
+
     private static void DownloadHistorySettingsPersistenceFailsClosed() {
+        DownloadHistoryActualSettingsWriteFailures();
         string root = Directory.GetParent(Path.GetDirectoryName(App.Location)).Parent.Parent.FullName;
         string historySource = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Classes", "DownloadHistory.cs"));
 
@@ -4296,6 +4406,44 @@ internal static partial class AuditRegression {
     }
 
     private static void DownloadHistoryWorkersUsePreparedContext() {
+        using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+            string args, error;
+            object execution;
+            // Prepare while protection is off. Enabling it must prevent
+            // the stale unprotected command from starting.
+            Equal(true, DownloadHistoryArguments(fixture.History, "%(id)s.%(ext)s", null, out args, out error, out execution));
+            Equal(null, execution);
+            string marker = Path.Combine(fixture.Root, "prepared-context.pid");
+            using (IDisposable unprotected = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", null, (Func<bool>)(() => false))) {
+                DownloadHistoryEnable(fixture, string.Empty);
+                using (var provider = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                    Throws<InvalidOperationException>(() => Call(unprotected.GetType(), unprotected, "TryStart", provider));
+                    Require(!File.Exists(marker), "A previously unprotected command bypassed newly enabled history");
+                }
+            }
+            Equal(true, DownloadHistoryArguments(fixture.History, "%(id)s.%(ext)s", null, out args, out error, out execution));
+            string futureRoot = Path.Combine(fixture.Root, "future");
+            Directory.CreateDirectory(futureRoot);
+            Set(fixture.Downloads, null, "downloadPath", futureRoot);
+            using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, (Func<bool>)(() => false)))
+            using (var provider = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                Equal(true, Call(launch.GetType(), launch, "TryStart", provider));
+                Require(WaitForHarnessChild(provider, 5000), "Prepared provider launch did not exit");
+                Equal(7, provider.ExitCode);
+                Require(File.Exists(marker), "Captured-context positive control never launched");
+            }
+            File.Delete(marker);
+            object candidate = Call(fixture.History, null, "AnalyzeLibrary", string.Empty);
+            Equal("Healthy", DownloadHistoryStateName(candidate));
+            Call(fixture.History, null, "CommitSettings", true, string.Empty, false, candidate);
+            Throws<InvalidOperationException>(() => {
+                using (IDisposable launch = (IDisposable)New("youtube_dl_gui.DownloadHistoryProviderLaunch", execution, (Func<bool>)(() => false)))
+                using (var provider = new System.Diagnostics.Process { StartInfo = Fixture("exit", marker) }) {
+                    Call(launch.GetType(), launch, "TryStart", provider);
+                }
+            });
+            Require(!File.Exists(marker), "Stale prepared backup setting reached the provider");
+        }
         string root = Directory.GetParent(Path.GetDirectoryName(App.Location)).Parent.Parent.FullName;
         string standard = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmDownloader.cs"));
         string extended = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Forms", "frmExtendedDownloader.cs"));

@@ -148,8 +148,29 @@ internal static partial class AuditRegression {
         using (Process sentinel = Process.Start(Fixture("hang", sentinelFile))) {
             try {
                 PumpUntil(() => File.Exists(sentinelFile), 5000, "Unrelated sentinel did not start");
-                Throws<TimeoutException>(() => Call(T("murrty.controls.OwnedProcess"), null, "RunCore",
-                    Fixture("root-exit", file), CancellationToken.None, 6000, 4096, false));
+                Exception churnFault = null;
+                Thread churn = new Thread(() => {
+                    try {
+                        Stopwatch clock = Stopwatch.StartNew();
+                        while (!File.Exists(file + ".child.child") && clock.ElapsedMilliseconds < 5000) Thread.Sleep(20);
+                        for (int i = 0; i < 40; i++) {
+                            using (Process transient = Process.Start(new ProcessStartInfo(Self, "--fixture exit") {
+                                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
+                            })) {
+                                Require(WaitForHarnessChild(transient, 3000), "Unrelated churn process hung");
+                                Equal(7, transient.ExitCode);
+                            }
+                        }
+                    }
+                    catch (Exception ex) { churnFault = ex; }
+                }) { IsBackground = true };
+                churn.Start();
+                try {
+                    Throws<TimeoutException>(() => Call(T("murrty.controls.OwnedProcess"), null, "RunCore",
+                        Fixture("root-exit", file), CancellationToken.None, 6000, 4096, false));
+                }
+                finally { Require(churn.Join(30000), "Unrelated PID churn did not finish"); }
+                if (churnFault != null) throw churnFault;
                 AssertGone(file);
                 AssertGone(file + ".child");
                 AssertGone(file + ".child.child");

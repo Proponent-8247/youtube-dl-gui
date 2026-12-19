@@ -22,6 +22,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
     private List<ExtendedMediaDetails>? QueueList { get; }
     private readonly object QueueSync = new();
     private bool QueueResolverRunning;
+    private int QueuedLinkCharacters;
     private volatile bool CancellationRequested;
     private readonly object StatusSync = new();
     private DownloadStatus StatusValue = DownloadStatus.None;
@@ -1811,7 +1812,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
     ///     The <see cref="ExtendedMediaDetails"/> that will be copied, if required.
     /// </param>
     private void QueueNewItem(string Link, bool Authenticate, bool CopySelectedAuthentication, bool CopySelectedOptions, ExtendedMediaDetails? CopyFrom) {
-        if (WorkerClosePending) return;
+        if (WorkerClosePending || !BatchDownload || QueueList is null) return;
         if (Link.IsNullEmptyWhitespace()) {
             txtQueueLink.Focus();
             System.Media.SystemSounds.Exclamation.Play();
@@ -1819,6 +1820,13 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
         }
         if (ProcessingThread?.IsAlive != true) {
             sbtnDownload.Enabled = false;
+        }
+
+        string? admissionError = BatchHelper.QueueAdmissionError(lvQueuedMedia.Items.Count, QueuedLinkCharacters, Link, string.Empty);
+        if (admissionError is not null) {
+            Log.Write(admissionError);
+            System.Media.SystemSounds.Asterisk.Play();
+            return;
         }
 
         ListViewItem NewItem = new(Link) {
@@ -1838,6 +1846,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
 
         NewItem.Tag = NewMedia;
         lvQueuedMedia.Items.Add(NewItem);
+        QueuedLinkCharacters += Link.Length;
 
         if (CopySelectedOptions && CopyFrom is not null) {
             SaveMediaOptions();
@@ -1868,6 +1877,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 using frmAuthentication Auth = new();
                 if (Auth.ShowDialog() != DialogResult.OK) {
                     lvQueuedMedia.Items.Remove(NewItem);
+                    QueuedLinkCharacters -= Link.Length;
                     NewItem.Tag = null;
                     NewMedia.Dispose();
                     if (ProcessingThread?.IsAlive != true) {
@@ -2015,7 +2025,12 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
         if (!TryGetClipboardText(out string ClipboardData)) {
             return [];
         }
-        return ClipboardData.Replace("\r\n", "\n").Split('\n');
+        if (!BatchHelper.TryReadClipboardLinks(ClipboardData, out string[] links, out string error)) {
+            Log.Write(error);
+            Log.MessageBox(error);
+            return [];
+        }
+        return links;
     }
     private string[] GetLinksFromFile() {
         using OpenFileDialog OFD = new() {
@@ -2182,7 +2197,9 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
         }
     }
     private void mQueueRemoveSelected_Click(object sender, EventArgs e) {
-        if (ProcessingThread?.IsAlive == true) {
+        // A row still owns its pending or resolving metadata work. Do not
+        // release admission capacity while that worker retains the entry.
+        if (ProcessingThread?.IsAlive == true || QueueResolverRunning) {
             return;
         }
 
@@ -2191,6 +2208,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
             string RemovedValue = RemovedItem.Tag is ExtendedMediaDetails Details ? Details.URL : RemovedItem.Text;
             Log.WriteQueueHistory("REMOVE", RemovedValue);
             lvQueuedMedia.Items.RemoveAt(RemovedItem.Index);
+            QueuedLinkCharacters = Math.Max(0, QueuedLinkCharacters - RemovedValue.Length);
         }
 
         if (lvQueuedMedia.Items.Count == 0) {

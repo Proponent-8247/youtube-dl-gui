@@ -13,6 +13,8 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
     private readonly List<int> DownloadFormat = [];     // List of the formats
     private readonly List<bool> DownloadSoundVBR = [];  // List of if sound/vbr should be downloaded
     private readonly object DownloadQueueSync = new();
+    private readonly HashSet<string> QueuedUrls = new(StringComparer.Ordinal);
+    private int QueuedInputCharacters;
 
     // Bool if the batch download is in progress
     [MemberNotNullWhen(true, nameof(DownloadThread), nameof(Downloader), nameof(NewInfo))]
@@ -155,14 +157,12 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
 
     private void txtBatchDownloadLink_KeyPress(object sender, KeyPressEventArgs e) {
         if (e.KeyChar == 13) {
-            AddItemToList(txtBatchDownloadLink.Text);
-            txtBatchDownloadLink.Clear();
+            if (AddItemToList(txtBatchDownloadLink.Text)) txtBatchDownloadLink.Clear();
         }
     }
 
     private void btnBatchDownloadAdd_Click(object sender, EventArgs e) {
-        AddItemToList(txtBatchDownloadLink.Text);
-        txtBatchDownloadLink.Clear();
+        if (AddItemToList(txtBatchDownloadLink.Text)) txtBatchDownloadLink.Clear();
     }
 
     private void btnBatchDownloadRemoveSelected_Click(object sender, EventArgs e) {
@@ -482,14 +482,22 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
         }
     }
 
-    private void AddItemToList(string URL) {
-        URL = URL?.Trim(' ', '"', '\r', '\n', '\t', '\0', '\b') ?? string.Empty;
+    private static string NormalizeQueueLink(string? link) =>
+        link?.Trim(' ', '"', '\r', '\n', '\t', '\0', '\b') ?? string.Empty;
+
+    private bool AddItemToList(string URL) {
+        URL = NormalizeQueueLink(URL);
         if (!string.IsNullOrWhiteSpace(URL) && cbBatchDownloadType.SelectedIndex != -1) {
-            for (int i = 0; i < lvBatchDownloadQueue.Items.Count; i++) {
-                if (lvBatchDownloadQueue.Items[i].Text[1..] == URL) {
-                    System.Media.SystemSounds.Asterisk.Play();
-                    return;
-                }
+            if (QueuedUrls.Contains(URL)) {
+                System.Media.SystemSounds.Asterisk.Play();
+                return false;
+            }
+            string arguments = cbArguments.Text;
+            string? error = BatchHelper.QueueAdmissionError(QueuedUrls.Count, QueuedInputCharacters, URL, arguments);
+            if (error is not null) {
+                Log.Write(error);
+                System.Media.SystemSounds.Asterisk.Play();
+                return false;
             }
             ListViewItem lvi = new() {
                 Checked = false,
@@ -501,7 +509,7 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
                 switch (cbBatchDownloadType.SelectedIndex) {
                     case -1:
                         System.Media.SystemSounds.Asterisk.Play();
-                        return;
+                        return false;
                     case 0:
                         lvi.SubItems.Add("Video");
                         DownloadTypes.Add(0);
@@ -527,8 +535,10 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
                     lvi.SubItems.Add(cbArguments.Text);
                 }
                 lvi.ImageIndex = (int)StatusIcon.Waiting;
-                DownloadArgs.Add(cbArguments.Text);
+                DownloadArgs.Add(arguments);
                 DownloadUrls.Add(URL);
+                QueuedUrls.Add(URL);
+                QueuedInputCharacters += URL.Length + arguments.Length;
                 DownloadQuality.Add(cbBatchQuality.SelectedIndex);
                 DownloadFormat.Add(cbBatchFormat.SelectedIndex);
                 DownloadSoundVBR.Add(chkBatchDownloaderSoundVBR.Checked);
@@ -538,7 +548,9 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
             SaveCurrentSelection();
 
             btnBatchDownloadStartStopExit.Enabled = true;
+            return true;
         }
+        return false;
     }
 
     private void RemoveItemsFromList() {
@@ -547,6 +559,8 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
                 if (lvBatchDownloadQueue.Items[i].Selected) {
                     Log.WriteQueueHistory("REMOVE", DownloadUrls[i]);
                     lvBatchDownloadQueue.Items[i].Remove();
+                    QueuedUrls.Remove(DownloadUrls[i]);
+                    QueuedInputCharacters -= DownloadUrls[i].Length + DownloadArgs[i].Length;
                     DownloadUrls.RemoveAt(i);
                     DownloadTypes.RemoveAt(i);
                     DownloadArgs.RemoveAt(i);
@@ -570,9 +584,32 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
         // Read and validate the whole bounded file before changing any queue list.
         if (!BatchHelper.TryReadImportLinks(FileName, out string[] Links, out Error))
             return false;
+        return TryImportQueueLinks(Links, out Error);
+    }
+
+    private bool TryImportQueueLinks(string[] links, out string error) {
+        error = string.Empty;
+        // Preflight distinct new entries, including the options copied per row.
+        // Reject an over-capacity import before adding even its first entry.
+        HashSet<string> seen = new(QueuedUrls, StringComparer.Ordinal);
+        List<string> accepted = new();
+        int characters = QueuedInputCharacters;
+        string arguments = cbArguments.Text;
+        foreach (string link in links) {
+            string normalized = NormalizeQueueLink(link);
+            if (string.IsNullOrWhiteSpace(normalized) || seen.Contains(normalized)) continue;
+            string? failure = BatchHelper.QueueAdmissionError(seen.Count, characters, normalized, arguments);
+            if (failure is not null) {
+                error = failure;
+                return false;
+            }
+            seen.Add(normalized);
+            characters += normalized.Length + arguments.Length;
+            accepted.Add(normalized);
+        }
         lvBatchDownloadQueue.BeginUpdate();
         try {
-            foreach (string Link in Links) AddItemToList(Link);
+            foreach (string Link in accepted) AddItemToList(Link);
         }
         finally {
             lvBatchDownloadQueue.EndUpdate();
@@ -593,9 +630,10 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
     private void mBatchDownloadImportLinksFromClipboard_Click(object sender, EventArgs e) {
         try {
             if (Clipboard.ContainsText()) {
-                string[] Data = Clipboard.GetText().Replace("\r\n", "\n").Split('\n');
-                for (int i = 0; i < Data.Length; i++) {
-                    AddItemToList(Data[i]);
+                if (!BatchHelper.TryReadClipboardLinks(Clipboard.GetText(), out string[] Data, out string Error)
+                    || !TryImportQueueLinks(Data, out Error)) {
+                    Log.Write(Error);
+                    Log.MessageBox(Error);
                 }
             }
             else {

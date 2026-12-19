@@ -244,6 +244,39 @@ internal static partial class AuditRegression {
             }
             finally { try { File.Delete(file); } catch { } }
         });
+        Test("RESOURCE.RepeatedQueueAdmissionsAndClipboardShareBoundedInputs", () => {
+            Type helper = T("youtube_dl_gui.BatchHelper");
+            object[] clipboard = { "one\r\ntwo\rthree\n", null, null };
+            Equal(true, Call(helper, null, "TryReadClipboardLinks", clipboard));
+            Equal("one|two|three", string.Join("|", (string[])clipboard[1]));
+            clipboard = new object[] { "valid\n" + new string('x', 32769), null, null };
+            Equal(false, Call(helper, null, "TryReadClipboardLinks", clipboard));
+            Equal(0, ((string[])clipboard[1]).Length);
+            clipboard = new object[] { new string('x', 8 * 1024 * 1024 + 1), null, null };
+            Equal(false, Call(helper, null, "TryReadClipboardLinks", clipboard));
+            Equal(0, ((string[])clipboard[1]).Length);
+
+            Equal(null, Call(helper, null, "QueueAdmissionError", 1999, 2097151, "x", ""));
+            Require(Call(helper, null, "QueueAdmissionError", 2000, 0, "x", "") != null, "Item cap absent");
+            Require(Call(helper, null, "QueueAdmissionError", 0, 2097152, "x", "") != null, "Aggregate cap absent");
+            Require(Call(helper, null, "QueueAdmissionError", 0, 0, "x", new string('a', 32769)) != null, "Argument cap absent");
+
+            using (Form form = (Form)New("youtube_dl_gui.frmBatchDownloader")) {
+                ((ComboBox)Field(form, "cbBatchDownloadType")).SelectedIndex = 0;
+                const string prior = "https://example.invalid/prior";
+                Equal(true, Call(form.GetType(), form, "AddItemToList", prior));
+                Equal(false, Call(form.GetType(), form, "AddItemToList", prior));
+                object[] rejected = { new[] { "https://example.invalid/new", new string('x', 32769) }, null };
+                Equal(false, Call(form.GetType(), form, "TryImportQueueLinks", rejected));
+                Equal(1, ((ListView)Field(form, "lvBatchDownloadQueue")).Items.Count);
+                Equal(1, ((System.Collections.IList)Field(form, "DownloadUrls")).Count);
+                Equal(false, Call(form.GetType(), form, "AddItemToList", new string('x', 32769)));
+            }
+            using (Form form = (Form)New("youtube_dl_gui.frmExtendedDownloader")) {
+                Call(form.GetType(), form, "QueueNewItem", new string('x', 32769), false, false, false, null);
+                Equal(0, ((ListView)Field(form, "lvQueuedMedia")).Items.Count);
+            }
+        });
         Test("RESOURCE.SavedArgumentWriterMatchesReaderLimits", () => {
             Type helper = T("youtube_dl_gui.BatchHelper");
             string file = Path.Combine(Path.GetTempPath(), "args-roundtrip-" + Guid.NewGuid().ToString("N") + ".txt");

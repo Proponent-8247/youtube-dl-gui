@@ -24,6 +24,21 @@ public static class BatchHelper {
     internal const int DefaultArgumentImportMaxBytes = 64 * 1024;
     internal const int DefaultArgumentImportMaxCharacters = 16384;
 
+    // Independent of the per-import limits: repeated imports and clipboard
+    // events share a finite admission budget for each open queue.
+    internal const int QueueMaxItems = 2000;
+    internal const int QueueMaxInputCharacters = 2 * 1024 * 1024;
+    internal const int QueueMaxLinkCharacters = 32768;
+    internal const int QueueMaxArgumentCharacters = 32768;
+
+    internal static string? QueueAdmissionError(int count, int existingCharacters, string link, string arguments) {
+        if (link.Length > QueueMaxLinkCharacters || arguments.Length > QueueMaxArgumentCharacters)
+            return "Queue input exceeds the per-item character limit.";
+        if (count >= QueueMaxItems || (long)existingCharacters + link.Length + arguments.Length > QueueMaxInputCharacters)
+            return "Queue capacity reached. Remove completed entries or start a separate batch.";
+        return null;
+    }
+
     private static int ReadImportLimit(string key, int fallback, int minimum, int maximum) {
         int configured = IniProvider.Read(0, fallback, "Batch", key);
         return configured >= minimum && configured <= maximum ? configured : fallback;
@@ -89,7 +104,10 @@ public static class BatchHelper {
             throw new ArgumentOutOfRangeException(nameof(maxLines));
         if (maxLineCharacters < 1 || maxLineCharacters > 32768)
             throw new ArgumentOutOfRangeException(nameof(maxLineCharacters));
-        string text = ReadBoundedImportText(fileName, maxBytes, out revision);
+        return ParseBoundedLines(ReadBoundedImportText(fileName, maxBytes, out revision), maxLines, maxLineCharacters);
+    }
+
+    private static string[] ParseBoundedLines(string text, int maxLines, int maxLineCharacters) {
         List<string> lines = new();
         int start = 0;
         void AddLine(int end) {
@@ -116,6 +134,24 @@ public static class BatchHelper {
     private static bool IsImportFailure(Exception ex) =>
         ex is IOException or InvalidDataException or UnauthorizedAccessException
            or System.Security.SecurityException or ArgumentException or NotSupportedException;
+
+    internal static bool TryReadClipboardLinks(string text, out string[] lines, out string error) {
+        lines = [];
+        error = string.Empty;
+        try {
+            int maxBytes = ReadImportLimit("ImportMaxBytes", DefaultImportMaxBytes, 4096, 8 * 1024 * 1024);
+            if (text.Length > maxBytes || new UTF8Encoding(false, true).GetByteCount(text) > maxBytes)
+                throw new InvalidDataException($"Import exceeds the {maxBytes} byte limit.");
+            lines = ParseBoundedLines(text,
+                ReadImportLimit("ImportMaxLines", DefaultImportMaxLines, 1, 10000),
+                ReadImportLimit("ImportMaxLineCharacters", DefaultImportMaxLineCharacters, 256, 32768));
+            return true;
+        }
+        catch (Exception ex) when (IsImportFailure(ex)) {
+            error = "Could not import clipboard links: " + ex.Message;
+            return false;
+        }
+    }
 
     internal static bool TryReadImportLinks(string fileName, out string[] lines, out string error) {
         lines = [];

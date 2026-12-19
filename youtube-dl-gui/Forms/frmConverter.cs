@@ -176,12 +176,13 @@ public partial class frmConverter : LocalizedProcessingForm {
             Log.Write("Conversion cannot conintue.");
             return;
         }
+        string? InputPath = null, OutputPath = null, StagePath = null;
         if (!CurrentConversion.FullCustomArguments) {
-            string InputPath;
-            string OutputPath;
             try {
                 InputPath = System.IO.Path.GetFullPath(CurrentConversion.InputFile);
                 OutputPath = System.IO.Path.GetFullPath(CurrentConversion.OutputFile!);
+                StagePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(OutputPath)!,
+                    Guid.NewGuid().ToString("N") + System.IO.Path.GetExtension(OutputPath));
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or System.IO.PathTooLongException or System.Security.SecurityException) {
                 rtbConsoleOutput.AppendText("The input or output path is invalid: " + ex.Message);
@@ -214,7 +215,7 @@ public partial class frmConverter : LocalizedProcessingForm {
         CurrentConversion.Status = ConversionStatus.Preparing;
 
         ArgumentList ArgumentsBuffer = new(CurrentConversion.FullCustomArguments ?
-            CurrentConversion.CustomArguments : "-y -i \"" + CurrentConversion.InputFile + "\"");
+            CurrentConversion.CustomArguments : "-y -i " + ArgumentList.EscapeArgument(InputPath!));
 
         #region ffmpeg path
         if (!Verification.FfmpegAvailable) {
@@ -277,7 +278,7 @@ public partial class frmConverter : LocalizedProcessingForm {
                 ArgumentsBuffer.Add("-hide_banner");
             }
 
-            ArgumentsBuffer.Add($"\"{CurrentConversion.OutputFile}\"");
+            ArgumentsBuffer.Add(ArgumentList.EscapeArgument(StagePath!));
             rtbConsoleOutput.AppendLine("Arguments have been generated and are readonly in the textbox.");
             CurrentConversion.Status = ConversionStatus.Converting;
         }
@@ -289,6 +290,9 @@ public partial class frmConverter : LocalizedProcessingForm {
         Log.Write("Beginning conversion thread.");
         ConverterThread = new Thread(() => {
             try {
+                if (CancellationRequested) return;
+                using ConversionOutput? Transaction = StagePath is null ? null :
+                    new ConversionOutput(InputPath!, OutputPath!, StagePath);
                 ConverterProcess = new Process() {
                     StartInfo = new(Verification.FFmpegPath) {
                         UseShellExecute = false,
@@ -344,6 +348,7 @@ public partial class frmConverter : LocalizedProcessingForm {
                         CurrentConversion.Status = ConversionStatus.Aborted;
                     }
                     else if (ConverterProcess.ExitCode == 0) {
+                        Transaction?.Publish();
                         CurrentConversion.Status = ConversionStatus.Finished;
                     }
                     else if (CurrentConversion.Status != ConversionStatus.Aborted) {

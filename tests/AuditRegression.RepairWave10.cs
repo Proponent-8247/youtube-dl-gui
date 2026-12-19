@@ -133,7 +133,56 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void ConversionPublicationPreservesInputAndExistingOutput() {
+        string root = Path.Combine(Path.GetTempPath(), "ytdl-convert-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string input = Path.Combine(root, "source.wav");
+        string output = Path.Combine(root, "destination.wav");
+        string stage = Path.Combine(root, "stage.wav");
+        try {
+            File.WriteAllText(input, "input bytes");
+            Throws<IOException>(() => New("youtube_dl_gui.ConversionOutput", input, input, stage));
+            DownloadHistoryCreateHardLink(output, input);
+            Throws<IOException>(() => New("youtube_dl_gui.ConversionOutput", input, output, stage));
+            Equal("input bytes", File.ReadAllText(input));
+            Require(!File.Exists(stage), "Alias rejection created a staging file");
+            File.Delete(output);
+
+            // A missing output must not be replaced if another process creates it.
+            using (IDisposable transaction = (IDisposable)New("youtube_dl_gui.ConversionOutput", input, output, stage)) {
+                File.WriteAllText(stage, "conversion");
+                File.WriteAllText(output, "late output");
+                Throws<IOException>(() => Call(transaction.GetType(), transaction, "Publish"));
+            }
+            Equal("late output", File.ReadAllText(output));
+            Require(!File.Exists(stage), "Failed publication leaked stage");
+
+            using (IDisposable transaction = (IDisposable)New("youtube_dl_gui.ConversionOutput", input, output, stage)) {
+                File.WriteAllText(stage, "partial output");
+                // Simulate a failed or cancelled FFmpeg invocation.
+            }
+            Equal("late output", File.ReadAllText(output));
+            Require(!File.Exists(stage), "Cancelled conversion leaked stage");
+
+            using (IDisposable transaction = (IDisposable)New("youtube_dl_gui.ConversionOutput", input, output, stage)) {
+                File.WriteAllText(stage, "successful replacement");
+                Call(transaction.GetType(), transaction, "Publish");
+            }
+            Equal("successful replacement", File.ReadAllText(output));
+            File.Delete(output);
+            using (IDisposable transaction = (IDisposable)New("youtube_dl_gui.ConversionOutput", input, output, stage)) {
+                File.WriteAllText(stage, "successful new file");
+                Call(transaction.GetType(), transaction, "Publish");
+            }
+            Equal("successful new file", File.ReadAllText(output));
+            Equal("input bytes", File.ReadAllText(input));
+            Equal(2, Directory.GetFiles(root).Length);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void RunRepairWave10Tests() {
+        Test("C45.ConversionPublicationPreservesInputAndExistingOutput", ConversionPublicationPreservesInputAndExistingOutput);
         Test("C43_C44.GifPublicationPreservesInputAndDestinations", GifPublicationPreservesInputAndDestinations);
         Test("CURRENT_O006.MiscProcessCloseCancelsOwnedTree", MiscProcessCloseCancelsOwnedTree);
         Test("CURRENT_O036.MiscProcessStartFailureIsContained", MiscProcessStartFailureIsContained);

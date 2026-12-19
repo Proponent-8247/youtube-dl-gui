@@ -245,30 +245,6 @@ internal static class DownloadHistory {
     private const string ConfigName = "DownloadHistory";
     internal const string ProtectedIsolationArguments = "--ignore-config --no-plugin-dirs";
 
-    // Win32 BY_HANDLE_FILE_INFORMATION identifies the underlying file across
-    // NTFS hard links, 8.3 names and alternate directory junction aliases.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeFileTime {
-        internal uint Low;
-        internal uint High;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeFileInfo {
-        internal uint Attributes;
-        internal NativeFileTime Creation;
-        internal NativeFileTime LastAccess;
-        internal NativeFileTime LastWrite;
-        internal uint VolumeSerial;
-        internal uint SizeHigh;
-        internal uint SizeLow;
-        internal uint LinkCount;
-        internal uint IndexHigh;
-        internal uint IndexLow;
-    }
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandle(
-        Microsoft.Win32.SafeHandles.SafeFileHandle handle, out NativeFileInfo info);
-
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenDirectoryHandle(
         string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
@@ -337,7 +313,7 @@ internal static class DownloadHistory {
             throw new InvalidOperationException("Download History cannot pin the output directory " + path + " (Win32 " + error + ").");
         }
         try {
-            if (!GetFileInformationByHandle(handle, out NativeFileInfo info))
+            if (!NativeMethods.GetFileInformationByHandle(handle, out NativeMethods.NativeFileInfo info))
                 throw new InvalidOperationException("Download History cannot verify the pinned output directory: " + path);
             bool reparse = (info.Attributes & (uint)FileAttributes.ReparsePoint) != 0;
             if ((info.Attributes & (uint)FileAttributes.Directory) == 0 || (!permitReparse && reparse))
@@ -373,26 +349,22 @@ internal static class DownloadHistory {
         }
     }
 
-    private static bool TryGetExistingFileInfo(string path, out NativeFileInfo info) {
+    private static bool TryGetExistingFileInfo(string path, out NativeMethods.NativeFileInfo info) {
         info = default;
         if (!File.Exists(path)) return false;
         // Query with read-only access; never write to or truncate a foreign alias.
         using FileStream stream = new(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        if (!GetFileInformationByHandle(stream.SafeFileHandle, out info)) {
+        if (!NativeMethods.GetFileInformationByHandle(stream.SafeFileHandle, out info)) {
             throw new IOException("Could not verify Windows file identity (Win32 error " +
                 Marshal.GetLastWin32Error() + ").");
         }
         return true;
     }
 
-    private static bool SamePhysicalFile(NativeFileInfo left, NativeFileInfo right) =>
-        left.VolumeSerial == right.VolumeSerial && left.IndexHigh == right.IndexHigh &&
-        left.IndexLow == right.IndexLow;
-
     private static void AssertNoStateHardLinks(string path) {
         try {
-            if (TryGetExistingFileInfo(path, out NativeFileInfo info) && info.LinkCount != 1) {
+            if (TryGetExistingFileInfo(path, out NativeMethods.NativeFileInfo info) && info.LinkCount != 1) {
                 throw new InvalidOperationException(
                     "Download History refuses a protected state file with multiple hard links: " + path);
             }
@@ -416,7 +388,7 @@ internal static class DownloadHistory {
         // bypass a separate pre-open path check.
         Microsoft.Win32.SafeHandles.SafeFileHandle? handle = lease.FileLockHandle;
         if (handle is null) return;
-        if (!GetFileInformationByHandle(handle, out NativeFileInfo info)) {
+        if (!NativeMethods.GetFileInformationByHandle(handle, out NativeMethods.NativeFileInfo info)) {
             throw new InvalidOperationException("Download History cannot verify the acquired lock identity: " +
                 lockPath + " (Win32 " + Marshal.GetLastWin32Error() + ").");
         }
@@ -1006,10 +978,10 @@ internal static class DownloadHistory {
         if (protectedPaths.Any(p => string.Equals(normalizedCookie, p, StringComparison.OrdinalIgnoreCase))) return true;
         // Path string comparisons do not detect alternate names of one NTFS file.
         try {
-            if (!TryGetExistingFileInfo(normalizedCookie, out NativeFileInfo cookieInfo)) return false;
+            if (!TryGetExistingFileInfo(normalizedCookie, out NativeMethods.NativeFileInfo cookieInfo)) return false;
             foreach (string protectedPath in protectedPaths) {
-                if (TryGetExistingFileInfo(protectedPath, out NativeFileInfo stateInfo) &&
-                    SamePhysicalFile(cookieInfo, stateInfo)) return true;
+                if (TryGetExistingFileInfo(protectedPath, out NativeMethods.NativeFileInfo stateInfo) &&
+                    NativeMethods.SamePhysicalFile(cookieInfo, stateInfo)) return true;
             }
             return false;
         }

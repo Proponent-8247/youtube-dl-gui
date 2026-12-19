@@ -5,6 +5,41 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 internal static class NativeMethods {
+    // Win32 BY_HANDLE_FILE_INFORMATION identifies the underlying file across
+    // NTFS hard links, 8.3 names and alternate directory junction aliases.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeFileTime {
+        internal uint Low;
+        internal uint High;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeFileInfo {
+        internal uint Attributes;
+        internal NativeFileTime Creation;
+        internal NativeFileTime LastAccess;
+        internal NativeFileTime LastWrite;
+        internal uint VolumeSerial;
+        internal uint SizeHigh;
+        internal uint SizeLow;
+        internal uint LinkCount;
+        internal uint IndexHigh;
+        internal uint IndexLow;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern bool GetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle, out NativeFileInfo info);
+
+    internal static bool SamePhysicalFile(NativeFileInfo left, NativeFileInfo right) =>
+        left.VolumeSerial == right.VolumeSerial && left.IndexHigh == right.IndexHigh &&
+        left.IndexLow == right.IndexLow;
+
+    internal static NativeFileInfo GetFileIdentity(System.IO.FileStream stream) {
+        if (!GetFileInformationByHandle(stream.SafeFileHandle, out NativeFileInfo info))
+            throw new System.IO.IOException("Could not verify Windows file identity (Win32 error " +
+                Marshal.GetLastWin32Error() + ").");
+        return info;
+    }
+
     private static readonly Guid DownloadsFolderId = new("374DE290-123F-4565-9164-39C4925E467B");
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]

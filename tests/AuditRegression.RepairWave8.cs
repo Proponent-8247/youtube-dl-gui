@@ -928,8 +928,8 @@ internal static partial class AuditRegression {
                     PumpUntil(() => child.HasExited || File.Exists(Path.Combine(root, "main-closed.marker")), 12000, "Tray exit never reached the normal shutdown continuation");
                     Require(!child.HasExited, "Tray exit hard-terminated the application before the transfer finished");
                     Require(File.Exists(pid), "No real provider process was launched");
-                    using (Process provider = Process.GetProcessById(int.Parse(File.ReadAllText(pid)))) {
-                        Require(!provider.HasExited, "Provider ended before the release boundary");
+                    using (Process provider = OpenFixture(pid)) {
+                        Require(provider != null && !provider.HasExited, "Provider ended before the release boundary");
                         Thread.Sleep(250);
                         Require(!child.HasExited && !provider.HasExited, "Tray exit interrupted a tracked transfer");
                     }

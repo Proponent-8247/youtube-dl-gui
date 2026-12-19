@@ -3,6 +3,20 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 internal static class ThumbnailFixture {
+    private static void WriteFixtureIdentity(string path) {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        using (Process current = Process.GetCurrentProcess()) {
+            string image = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            File.WriteAllText(temp, current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + image);
+        }
+        try {
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
     [STAThread]
     private static int Main(string[] args) {
         if (args.Length == 2 && args[0] == "--log-probe") {
@@ -31,7 +45,7 @@ internal static class ThumbnailFixture {
             return 0;
         }
         if (Array.IndexOf(args, "--simulate") >= 0 && Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "flood") {
-            File.WriteAllText(pid, Process.GetCurrentProcess().Id.ToString());
+            WriteFixtureIdentity(pid);
             Thread errors = new Thread(() => {
                 for (int i = 0; i < 2000; i++) { Console.Error.WriteLine("audit stress stderr " + i); Thread.Sleep(1); }
             });
@@ -46,13 +60,13 @@ internal static class ThumbnailFixture {
             return 0;
         }
         if (args.Length != 0 && args[0] == "--tool-hold") {
-            File.WriteAllText(pid + ".child", Process.GetCurrentProcess().Id.ToString());
+            WriteFixtureIdentity(pid + ".child");
             Thread.Sleep(Timeout.Infinite);
             return 0;
         }
         if (Array.IndexOf(args, "-version") >= 0) {
             if (string.IsNullOrEmpty(pid)) return 2;
-            File.WriteAllText(pid, Process.GetCurrentProcess().Id.ToString());
+            WriteFixtureIdentity(pid);
             if (Environment.GetEnvironmentVariable("YTDL_AUDIT_TOOL_MODE") == "large") {
                 Console.Write(new string('x', 50000));
                 Console.Write("ImageMagick fixture");
@@ -71,7 +85,7 @@ internal static class ThumbnailFixture {
         int input = Array.IndexOf(args, "-i") + 1;
         if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(record) || input == 0 || input >= args.Length) return 2;
         File.WriteAllText(record, args[input]);
-        File.WriteAllText(pid, Process.GetCurrentProcess().Id.ToString());
+        WriteFixtureIdentity(pid);
         if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "thumbnail-normalize") {
             if (args.Length < 2) return 3;
             string output = args[args.Length - 1];

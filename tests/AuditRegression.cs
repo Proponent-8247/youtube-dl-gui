@@ -165,7 +165,7 @@ internal static partial class AuditRegression {
             string mode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
             string pidPath = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
             if (string.IsNullOrEmpty(mode) || string.IsNullOrEmpty(pidPath)) return 2;
-            File.WriteAllText(pidPath, Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+            WriteFixtureIdentity(pidPath);
             if (mode == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
             if (mode == "root-exit") return RunRootExitFixture(pidPath);
             if (mode == "release") {
@@ -187,7 +187,7 @@ internal static partial class AuditRegression {
             return 0;
         }
         if (args.Length >= 2 && args[0] == "--fixture") {
-            if (args.Length >= 3) File.WriteAllText(args[2], Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+            if (args.Length >= 3) WriteFixtureIdentity(args[2]);
             if (args[1] == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
             if (args[1] == "root-exit") return RunRootExitFixture(args[2]);
             if (args[1] == "tree") {

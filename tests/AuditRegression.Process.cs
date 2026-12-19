@@ -12,37 +12,119 @@ internal static partial class AuditRegression {
     private static object RunOwned(ProcessStartInfo info, CancellationToken token, int timeout, int limit) {
         return Call(T("murrty.controls.OwnedProcess"), null, "Run", info, token, timeout, limit);
     }
+    private static void WriteFixtureIdentity(string path) {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        using (Process current = Process.GetCurrentProcess()) {
+            string image = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            File.WriteAllText(temp, current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + image);
+        }
+        try {
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
     private static void AssertGone(string file) {
         Require(File.Exists(file), "The fixture did not record its process identity");
-        int pid = int.Parse(File.ReadAllText(file));
-        Process child = OpenFixture(pid);
-        if (child == null) return;
-        using (child) {
+        using (Process child = OpenFixture(file)) {
+            if (child == null) return;
             bool exited = child.WaitForExit(5000);
-            if (!exited) { try { child.Kill(); child.WaitForExit(5000); } catch (InvalidOperationException) { } }
-            Require(exited, "Owned fixture process survived cleanup: " + pid);
+            if (!exited) {
+                try { child.Kill(); child.WaitForExit(5000); } catch (InvalidOperationException) { }
+            }
+            Require(exited, "Owned fixture process survived cleanup: " + child.Id);
         }
     }
-    private static Process OpenFixture(int pid) {
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode,
+        SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder name, ref int length);
+
+    private static Process OpenFixture(string file) {
+        string[] identity = File.ReadAllText(file).Split('|');
+        int pid;
+        long started;
+        if (identity.Length != 3 || !int.TryParse(identity[0], out pid) || pid <= 0 ||
+            !long.TryParse(identity[1], out started) || started <= 0 || !Path.IsPathRooted(identity[2]))
+            throw new InvalidDataException("Invalid fixture process identity: " + file);
         Process child;
         try { child = Process.GetProcessById(pid); } catch (ArgumentException) { return null; }
+        bool owned = false;
         try {
-            string executable = child.MainModule.FileName;
-            string helper = Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe");
-            if (!string.Equals(executable, Self, StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(executable, helper, StringComparison.OrdinalIgnoreCase)) {
-                child.Dispose();
-                return null; // A recycled PID is not an owned fixture.
+            // Cache a real handle before checking creation time or terminating.
+            IntPtr handle = child.Handle;
+            if (child.HasExited || child.StartTime.ToUniversalTime().Ticks != started) return null;
+            var name = new System.Text.StringBuilder(32768);
+            int length = name.Capacity;
+            // Unlike MainModule, this does not read another process's memory
+            // and works across x86/x64. An ambiguous identity is never killed.
+            if (!QueryFullProcessImageName(handle, 0, name, ref length)) {
+                int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                if (child.HasExited) return null;
+                throw new Win32Exception(error);
             }
+            if (!string.Equals(name.ToString(), identity[2], StringComparison.OrdinalIgnoreCase)) return null;
+            owned = true;
             return child;
         }
-        catch { child.Dispose(); throw; }
+        catch (InvalidOperationException) { return null; } // Exited before a handle was acquired.
+        finally { if (!owned) child.Dispose(); }
     }
+
     private static void KillFixture(string file) {
         if (!File.Exists(file)) return;
-        try { using (Process child = OpenFixture(int.Parse(File.ReadAllText(file)))) { if (child != null && !child.HasExited) { child.Kill(); child.WaitForExit(5000); } } }
-        catch (ArgumentException) { } catch (InvalidOperationException) { }
+        using (Process child = OpenFixture(file)) {
+            if (child == null || child.HasExited) return;
+            try { child.Kill(); }
+            catch (InvalidOperationException) { }
+            Require(child.WaitForExit(5000), "Owned fixture survived forced cleanup: " + file);
+        }
     }
+
+    private static void FixtureIdentityRejectsReusedPid() {
+        string file = Path.Combine(Environment.CurrentDirectory, "identity-" + Guid.NewGuid().ToString("N") + ".pid");
+        string stale = file + ".stale";
+        using (Process sentinel = Process.Start(Fixture("hang", file))) {
+            try {
+                PumpUntil(() => File.Exists(file), 5000, "Identity sentinel never started");
+                using (Process owned = OpenFixture(file)) {
+                    Require(owned != null, "Genuine fixture identity was rejected");
+                    Equal(sentinel.Id, owned.Id);
+                }
+                File.WriteAllText(stale, sentinel.Id + "|" + (sentinel.StartTime.ToUniversalTime().Ticks - 1) + "|" + Self);
+                KillFixture(stale);
+                Require(!sentinel.HasExited, "Same-image lifetime mismatch killed an unrelated process");
+                using (Process unrelated = Process.Start(new ProcessStartInfo(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), "/d /q /c pause") {
+                        UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+                    })) {
+                    try {
+                        File.WriteAllText(stale, unrelated.Id + "|" + unrelated.StartTime.ToUniversalTime().Ticks + "|" + Self);
+                        KillFixture(stale);
+                        Require(!unrelated.HasExited, "Different executable was killed by a fixture marker");
+                    }
+                    finally { StopHarnessProcess(unrelated); }
+                }
+                try {
+                    AssertGone(file);
+                    throw new Exception("A surviving owned process was accepted");
+                }
+                catch (Exception e) {
+                    Require(e.Message.StartsWith("Owned fixture process survived cleanup:", StringComparison.Ordinal),
+                        "Surviving-process oracle did not report the expected failure: " + e);
+                }
+                Require(sentinel.WaitForExit(5000), "Surviving fixture was not cleaned up");
+            }
+            finally {
+                StopHarnessProcess(sentinel);
+                File.Delete(file);
+                File.Delete(stale);
+            }
+        }
+    }
+
     private static void AbortProbe(bool ffprobe) {
         string file = Path.Combine(Environment.CurrentDirectory, ffprobe ? "probe-local.pid" : "probe-remote.pid");
         string media = Path.Combine(Environment.CurrentDirectory, "fixture.media");
@@ -228,6 +310,7 @@ internal static partial class AuditRegression {
             Require(!File.Exists(file), "Pre-cancelled operation started its child");
         });
         Test("D007.NoJobRootExitPreservesUnrelatedProcesses", RootExitedNoJobCleanup);
+        Test("HARNESS.FixtureIdentityRejectsReusedPid", FixtureIdentityRejectsReusedPid);
         Test("D006.OwnedRunnerStopsDescendants", () => {
             string file = "tree.pid";
             try {

@@ -278,6 +278,12 @@
     <Compile Include="GlobalNamespaces.cs" />
     <Compile Include="GlobalSuppressions.cs" />
     <Compile Include="Program.cs" />
+    <EmbeddedResource Include="Resources\PublicSuffix\public_suffix_list.dat">
+      <LogicalName>PublicSuffixList</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Resources\PublicSuffix\LICENSE-MPL-2.0.txt">
+      <LogicalName>PublicSuffixLicense</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="Forms\frmAbout.resx">
       <DependentUpon>frmAbout.cs</DependentUpon>
     </EmbeddedResource>

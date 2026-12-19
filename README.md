@@ -28,6 +28,10 @@ Downloading with custom formats and converting in any way will require FFmpeg, w
 
 The static paths for youtube-dl and ffmpeg may be set, which will allow you to select the executable, for youtube-dl, and/or the directory, for ffmpeg.
 
+Website-folder separation uses only parsed HTTP(S) hostnames, never embedded credentials, ports or URL paths. By default, known DNS suffixes group at the registrable domain (including private suffixes such as github.io); enable subdomain folder names to keep the complete hostname. Unknown suffixes, IP literals and internationalized hosts retain their complete normalized host identity rather than guessing. Existing library directories are not renamed.
+
+Domain grouping embeds a pinned copy of the [Public Suffix List](https://publicsuffix.org/), from [upstream commit 12c041cdee5e0c1f58bbb79e9b5bb8866d556023](https://github.com/publicsuffix/list/commit/12c041cdee5e0c1f58bbb79e9b5bb8866d556023), licensed under [MPL-2.0](youtube-dl-gui/Resources/PublicSuffix/LICENSE-MPL-2.0.txt). The corresponding unmodified list and license are available in [Resources/PublicSuffix](youtube-dl-gui/Resources/PublicSuffix/) and embedded in the application; no live suffix service is queried.
+
 There are 2 ways to download media; the quick downloader and the extended downloader.
 
 ## Quick downloader

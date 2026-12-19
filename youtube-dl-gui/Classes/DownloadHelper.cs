@@ -148,35 +148,73 @@ public static class DownloadHelper {
 
     public static bool IsReddit(string Url) => CompiledRegex[2].IsMatch(Url);
 
-    public static string GetUrlBase(string Url, bool OverrideSubdomain = false) {
-        if (Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) {
-            if (Url.StartsWith("https://www.", StringComparison.OrdinalIgnoreCase))
-                Url = Url[12..];
-            else
-                Url = Url[8..];
-        }
-        else if (Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) {
-            if (Url.StartsWith("http://www.", StringComparison.OrdinalIgnoreCase))
-                Url = Url[11..];
-            else
-                Url = Url[7..];
-        }
-        else {
-            if (Url.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
-                Url = Url[4..];
-        }
-
-        Url = Url.Split('/')[0];
-
-        if (!OverrideSubdomain && !Downloads.SubdomainFolderNames) {
-            if (Url.IndexOf('.') != Url.LastIndexOf('.')) {
-                Url = Url[(Url.IndexOf('.') + 1)..];
+    // Pinned Public Suffix List (MPL-2.0); no network lookup during downloads.
+    private static readonly Lazy<HashSet<string>> PublicSuffixRules = new(() => {
+        using var stream = typeof(DownloadHelper).Assembly.GetManifestResourceStream("PublicSuffixList");
+        if (stream is null) return new(StringComparer.Ordinal);
+        using var reader = new System.IO.StreamReader(stream, Encoding.UTF8);
+        var rules = new HashSet<string>(StringComparer.Ordinal);
+        var idn = new System.Globalization.IdnMapping();
+        string? line;
+        while ((line = reader.ReadLine()) is not null) {
+            string rule = line.Trim();
+            if (rule.Length == 0 || rule.StartsWith("//", StringComparison.Ordinal)) continue;
+            string prefix = rule.StartsWith("!", StringComparison.Ordinal) ? "!" :
+                rule.StartsWith("*.", StringComparison.Ordinal) ? "*." : string.Empty;
+            try {
+                rules.Add(prefix + idn.GetAscii(rule.Substring(prefix.Length)).ToLowerInvariant());
+            }
+            catch (ArgumentException) {
+                // Old framework IDNA tables may reject a newer Unicode rule.
+                // IDN folder grouping is conservative below.
             }
         }
+        return rules;
+    });
 
-        char[] InvalidFileNameChars = System.IO.Path.GetInvalidFileNameChars();
-        Url = new string(Url.Select(c => InvalidFileNameChars.Contains(c) ? '_' : c).ToArray()).TrimEnd(' ', '.');
-        return Url.Length > 0 ? Url : "_";
+    private static string RegistrableHost(string host) {
+        // Preserve the complete IDN host rather than guess if the framework
+        // cannot represent one of the list's Unicode suffix rules.
+        if (host.Split('.').Any(label => label.StartsWith("xn--", StringComparison.Ordinal))) return host;
+        string[] labels = host.Split('.');
+        var rules = PublicSuffixRules.Value;
+        for (int i = 0; i < labels.Length; i++) {
+            string suffix = string.Join(".", labels, i, labels.Length - i);
+            if (rules.Contains("!" + suffix)) return suffix;
+        }
+        for (int i = 0; i < labels.Length; i++) {
+            string suffix = string.Join(".", labels, i, labels.Length - i);
+            bool wildcard = i + 1 < labels.Length &&
+                rules.Contains("*." + string.Join(".", labels, i + 1, labels.Length - i - 1));
+            if (rules.Contains(suffix) || wildcard)
+                return i == 0 ? host : string.Join(".", labels, i - 1, labels.Length - i + 1);
+        }
+        // Unknown suffixes and local hosts retain their complete identity.
+        return host;
+    }
+
+    public static string GetUrlBase(string Url, bool OverrideSubdomain = false) {
+        if (string.IsNullOrWhiteSpace(Url) || Url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '\\'))
+            return "_";
+        string input = Url.Contains("://") ? Url : "https://" + Url;
+        if (!Uri.TryCreate(input, UriKind.Absolute, out Uri? uri) ||
+            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
+            uri.HostNameType is not (UriHostNameType.Dns or UriHostNameType.IPv4 or UriHostNameType.IPv6))
+            return "_";
+
+        // Only the parsed hostname is eligible for persistence. Never use
+        // authority, userinfo, port, path, fragment or query as a folder name.
+        string host = uri.IdnHost.TrimEnd('.').ToLowerInvariant();
+        if (uri.HostNameType == UriHostNameType.Dns && !OverrideSubdomain && !Downloads.SubdomainFolderNames)
+            host = RegistrableHost(host);
+
+        char[] invalid = System.IO.Path.GetInvalidFileNameChars();
+        string folder = new string(host.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).TrimEnd(' ', '.');
+        if (folder.Length == 0) return "_";
+        string first = folder.Split('.')[0];
+        if (Regex.IsMatch(first, @"\A(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            folder = "_" + folder;
+        return folder;
     }
 
     // Automatic clipboard verification is intentionally narrower than manual input:

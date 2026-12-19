@@ -502,6 +502,58 @@ internal static partial class AuditRegression {
             }
             finally { Directory.Delete(root, true); }
         });
+        Test("ProviderPaths.HostFoldersExcludeCredentialsAndRespectPublicSuffix", () => {
+            Type helper = T("youtube_dl_gui.DownloadHelper");
+            using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+                Type downloads = fixture.Downloads;
+                object oldSite = downloads.GetProperty("separateIntoWebsiteURL", All).GetValue(null, null);
+                object oldSubdomains = downloads.GetProperty("SubdomainFolderNames", All).GetValue(null, null);
+                try {
+                    Set(downloads, null, "separateIntoWebsiteURL", true);
+                    Set(downloads, null, "SubdomainFolderNames", false);
+                    string[,] cases = {
+                        { "https://alice:s3cr3t@example.com/video", "example.com" },
+                        { "https://alice:s3cr3t@video.example.com:8443/?v=secret", "example.com" },
+                        { "https://www.example.com/path", "example.com" },
+                        { "https://bbc.co.uk/a", "bbc.co.uk" },
+                        { "https://gov.co.uk/b", "gov.co.uk" },
+                        { "https://www.a.com.au/a", "a.com.au" },
+                        { "https://www.b.com.au/a", "b.com.au" },
+                        { "https://x.first.github.io", "first.github.io" },
+                        { "https://x.second.github.io", "second.github.io" },
+                        { "https://a.b.ck", "a.b.ck" },
+                        { "https://a.www.ck", "www.ck" },
+                        { "http://localhost:1234/?x=y", "localhost" },
+                        { "http://127.0.0.1:1234/", "127.0.0.1" },
+                        { "https://b\u00fccher.example/path", "xn--bcher-kva.example" },
+                        { "https://x.unknown-suffix.invalid", "x.unknown-suffix.invalid" }
+                    };
+                    for (int i = 0; i < cases.GetLength(0); i++) {
+                        Equal(cases[i, 1], Call(helper, null, "GetUrlBase", cases[i, 0], false));
+                        using (IDisposable item = (IDisposable)Download(cases[i, 0])) {
+                            string args = Generate(item);
+                            int start = args.IndexOf("-o \"", StringComparison.Ordinal);
+                            Require(start >= 0, "No output template");
+                            int end = args.IndexOf('"', start + 4);
+                            Require(end > start, "Output template did not terminate");
+                            string output = args.Substring(start, end - start);
+                            Require(output.Contains("\\" + cases[i, 1] + "\\"), "Wrong output folder: " + output);
+                            Require(!output.Contains("alice") && !output.Contains("s3cr3t"), "Credentials persisted in output folder");
+                        }
+                    }
+                    string ipv6 = (string)Call(helper, null, "GetUrlBase", "http://user:password@[::1]:8080/", false);
+                    Require(ipv6.Length > 0 && !ipv6.Contains("user") && !ipv6.Contains("password") &&
+                        ipv6.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "Unsafe IPv6 folder name");
+                    Equal("video.example.com", Call(helper, null, "GetUrlBase", "https://video.example.com", true));
+                    Set(downloads, null, "SubdomainFolderNames", true);
+                    Equal("video.example.com", Call(helper, null, "GetUrlBase", "https://video.example.com", false));
+                }
+                finally {
+                    Set(downloads, null, "separateIntoWebsiteURL", oldSite);
+                    Set(downloads, null, "SubdomainFolderNames", oldSubdomains);
+                }
+            }
+        });
         Test("ProviderFormats.LegacyContainersApplyWithoutMerge", () => {
             Type format = T("youtube_dl_gui.VideoFormatType");
             using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {

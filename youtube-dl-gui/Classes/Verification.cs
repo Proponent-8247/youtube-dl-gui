@@ -11,11 +11,15 @@ internal static class Verification {
     public static string? MediaInfoPath { get; private set; }
 
     [MemberNotNullWhen(true, nameof(YoutubeDlPath))]
-    public static bool YoutubeDlAvailable => !YoutubeDlPath.IsNullEmptyWhitespace() && File.Exists(YoutubeDlPath);
+    public static bool YoutubeDlAvailable => !YoutubeDlPath.IsNullEmptyWhitespace() && File.Exists(YoutubeDlPath)
+        && (!General.UseStaticYtdl || IsConfiguredUpdateTarget(General.ytdlPath, YoutubeDlPath!));
     [MemberNotNullWhen(true, nameof(FFmpegPath))]
-    public static bool FfmpegAvailable => !FFmpegPath.IsNullEmptyWhitespace() && File.Exists(FFmpegPath);
+    public static bool FfmpegAvailable => !FFmpegPath.IsNullEmptyWhitespace() && File.Exists(FFmpegPath)
+        && (!General.UseStaticFFmpeg || IsConfiguredUpdateTarget(General.ffmpegPath, FFmpegPath!));
     [MemberNotNullWhen(true, nameof(FFprobePath))]
-    public static bool FfprobeAvailable => !FFprobePath.IsNullEmptyWhitespace() && File.Exists(FFprobePath);
+    public static bool FfprobeAvailable => !FFprobePath.IsNullEmptyWhitespace() && File.Exists(FFprobePath)
+        && (!General.UseStaticFFmpeg || (FfmpegAvailable &&
+            string.Equals(Path.GetDirectoryName(FFmpegPath), Path.GetDirectoryName(FFprobePath), StringComparison.OrdinalIgnoreCase)));
     [MemberNotNullWhen(true, nameof(MediaInfoPath))]
     public static bool MediaInfoAvailable => !MediaInfoPath.IsNullEmptyWhitespace() && File.Exists(MediaInfoPath);
 
@@ -67,8 +71,12 @@ internal static class Verification {
         string? TempPath;
         string YoutubeDlName = GetYoutubeDlProvider(true);
 
-        if (General.UseStaticYtdl && File.Exists(General.ytdlPath)) {
-            TempPath = General.ytdlPath;
+        if (General.UseStaticYtdl) {
+            if (!File.Exists(General.ytdlPath)) {
+                Log.Write("The configured static downloader is unavailable. Restore it or select a different executable in Settings: " + General.ytdlPath);
+                return false;
+            }
+            TempPath = Path.GetFullPath(General.ytdlPath);
         }
         else if (ProgramInExecutingDirectory(YoutubeDlName, out TempPath) || ProgramInSystemPath(YoutubeDlName, out TempPath)) {
             TempPath += "\\" + YoutubeDlName;
@@ -89,15 +97,19 @@ internal static class Verification {
         FFmpegPath = null;
         FFprobePath = null;
         string? TempPath;
-        bool StaticFFmpeg = General.UseStaticFFmpeg && File.Exists(General.ffmpegPath);
+        bool StaticFFmpeg = General.UseStaticFFmpeg;
         if (StaticFFmpeg) {
-            TempPath = Path.GetDirectoryName(General.ffmpegPath);
+            if (!File.Exists(General.ffmpegPath)) {
+                Log.Write("The configured static FFmpeg is unavailable. Restore it or select a different executable in Settings: " + General.ffmpegPath);
+                return false;
+            }
+            TempPath = Path.GetDirectoryName(Path.GetFullPath(General.ffmpegPath));
         }
         else if (!ProgramInExecutingDirectory("ffmpeg.exe", out TempPath) && !ProgramInSystemPath("ffmpeg.exe", out TempPath)) {
             return false;
         }
 
-        string? ffmpeg = StaticFFmpeg ? General.ffmpegPath : $"{TempPath}\\ffmpeg.exe";
+        string? ffmpeg = StaticFFmpeg ? Path.GetFullPath(General.ffmpegPath) : $"{TempPath}\\ffmpeg.exe";
         if (!TempPath.IsNullEmptyWhitespace() && Directory.Exists(TempPath) && File.Exists(ffmpeg)) {
             FFmpegPath = ffmpeg;
             string ffprobe = $"{TempPath}\\ffprobe.exe";

@@ -135,6 +135,8 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 2 && args[0] == "--static-tool-child")
+            return RunStaticToolChild(args[1]);
         if (args.Length == 4 && args[0] == "--main-preferences-child")
             return RunMainPreferencesChild(args[1], args[2], int.Parse(args[3], CultureInfo.InvariantCulture));
         if (args.Length == 2 && args[0] == "--graceful-tray-child")

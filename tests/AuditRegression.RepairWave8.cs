@@ -589,6 +589,110 @@ internal static partial class AuditRegression {
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
+    private static int RunStaticToolChild(string assemblyPath) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            ConfigureMainLifecycleFixture();
+            Type general = T("youtube_dl_gui.General");
+            Type verification = T("youtube_dl_gui.Verification");
+            Type downloads = T("youtube_dl_gui.Downloads");
+            string root = Environment.CurrentDirectory;
+            string alternate = Path.Combine(root, "alternate");
+            string pinned = Path.Combine(root, "pinned");
+            string replacement = Path.Combine(root, "replacement");
+            foreach (string directory in new[] { alternate, pinned, replacement }) Directory.CreateDirectory(directory);
+            foreach (string directory in new[] { alternate, pinned, replacement }) {
+                foreach (string name in new[] { "yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe" })
+                    File.Copy(Self, Path.Combine(directory, name));
+            }
+            Environment.SetEnvironmentVariable("PATH", alternate + ";" + Environment.GetEnvironmentVariable("PATH"));
+            string provider = Path.Combine(pinned, "yt-dlp.exe"), ffmpeg = Path.Combine(pinned, "ffmpeg.exe");
+            string newProvider = Path.Combine(replacement, "yt-dlp.exe"), newFfmpeg = Path.Combine(replacement, "ffmpeg.exe");
+            Set(downloads, null, "YtdlType", 0);
+            Set(general, null, "UseStaticYtdl", true);
+            Set(general, null, "UseStaticFFmpeg", true);
+            Set(general, null, "ytdlPath", provider);
+            Set(general, null, "ffmpegPath", ffmpeg);
+            Call(verification, null, "Refresh");
+            Equal(provider, verification.GetProperty("YoutubeDlPath", All).GetValue(null, null));
+            Equal(ffmpeg, verification.GetProperty("FFmpegPath", All).GetValue(null, null));
+            Equal(Path.Combine(pinned, "ffprobe.exe"), verification.GetProperty("FFprobePath", All).GetValue(null, null));
+            File.Delete(provider);
+            File.Delete(ffmpeg);
+            Equal(false, Call(verification, null, "RefreshYoutubeDlLocation"));
+            Equal(false, Call(verification, null, "RefreshFFmpegLocation"));
+            foreach (string property in new[] { "YoutubeDlPath", "FFmpegPath", "FFprobePath" })
+                Equal(null, verification.GetProperty(property, All).GetValue(null, null));
+            foreach (string property in new[] { "YoutubeDlAvailable", "FfmpegAvailable", "FfprobeAvailable" })
+                Equal(false, verification.GetProperty(property, All).GetValue(null, null));
+
+            Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> prompt =
+                (message, title, buttons, icon) => { throw new Exception("Unexpected settings prompt: " + title); };
+            Func<Form, DialogResult> present = form => DialogResult.Cancel;
+            using (Form form = (Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                Type type = form.GetType();
+                Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                Equal(provider, ((Control)Field(form, "txtSettingsGeneralYoutubeDlPath")).Text);
+                Equal(ffmpeg, ((Control)Field(form, "txtSettingsGeneralFFmpegPath")).Text);
+                Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+            }
+            Equal(provider, general.GetProperty("ytdlPath", All).GetValue(null, null));
+            Equal(ffmpeg, general.GetProperty("ffmpegPath", All).GetValue(null, null));
+
+            using (Form form = (Form)New("youtube_dl_gui.frmSettings", prompt, present)) {
+                Type type = form.GetType();
+                Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                Call(type, form, "BrowseStaticDownloader", (Func<OpenFileDialog, DialogResult>)(dialog => DialogResult.Cancel));
+                Equal(provider, ((Control)Field(form, "txtSettingsGeneralYoutubeDlPath")).Text);
+                Call(type, form, "BrowseStaticDownloader", (Func<OpenFileDialog, DialogResult>)(dialog => {
+                    dialog.FileName = newProvider; return DialogResult.OK;
+                }));
+                Call(type, form, "BrowseStaticFfmpeg", (Func<OpenFileDialog, DialogResult>)(dialog => {
+                    dialog.FileName = newFfmpeg; return DialogResult.OK;
+                }));
+                // Changing the provider dropdown must not discard an explicit, unsaved browse selection.
+                ComboBox providers = (ComboBox)Field(form, "cbSettingsDownloadsUpdatingYtdlType");
+                providers.SelectedIndex = 1;
+                providers.SelectedIndex = 0;
+                Equal(newProvider, ((Control)Field(form, "txtSettingsGeneralYoutubeDlPath")).Text);
+                Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+            }
+            Equal(newProvider, general.GetProperty("ytdlPath", All).GetValue(null, null));
+            Equal(newFfmpeg, general.GetProperty("ffmpegPath", All).GetValue(null, null));
+            Equal(newProvider, verification.GetProperty("YoutubeDlPath", All).GetValue(null, null));
+            Equal(newFfmpeg, verification.GetProperty("FFmpegPath", All).GetValue(null, null));
+            Equal(Path.Combine(replacement, "ffprobe.exe"), verification.GetProperty("FFprobePath", All).GetValue(null, null));
+
+            Set(general, null, "UseStaticYtdl", false);
+            Set(general, null, "UseStaticFFmpeg", false);
+            Call(verification, null, "Refresh");
+            Require((bool)verification.GetProperty("YoutubeDlAvailable", All).GetValue(null, null), "Non-static provider discovery failed");
+            Require((bool)verification.GetProperty("FfmpegAvailable", All).GetValue(null, null), "Non-static FFmpeg discovery failed");
+            Require(!string.Equals(newProvider, (string)verification.GetProperty("YoutubeDlPath", All).GetValue(null, null), StringComparison.OrdinalIgnoreCase), "Non-static provider remained pinned");
+            Require(!string.Equals(newFfmpeg, (string)verification.GetProperty("FFmpegPath", All).GetValue(null, null), StringComparison.OrdinalIgnoreCase), "Non-static FFmpeg remained pinned");
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 13; }
+    }
+
+    private static void StaticToolPathsDoNotFallbackOrRebind() {
+        string root = Path.Combine(Environment.CurrentDirectory, "static-tools-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[General]\r\n[DownloadHistory]\r\nEnabled=False\r\n");
+            using (Process child = Process.Start(new ProcessStartInfo(Self, "--static-tool-child " + Escape(App.Location)) {
+                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardError = true, RedirectStandardOutput = true
+            })) {
+                Task<string> stderr = child.StandardError.ReadToEndAsync(), stdout = child.StandardOutput.ReadToEndAsync();
+                Require(WaitForHarnessChild(child, 20000), "Static tool child hung");
+                Require(Task.WaitAll(new Task[] { stdout, stderr }, 2000), "Static tool child output did not close");
+                Require(child.ExitCode == 0, "Static tool child failed: " + stderr.Result);
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
     private static void ConfigureMainLifecycleFixture() {
         Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
         Type general = T("youtube_dl_gui.General");
@@ -845,6 +949,7 @@ internal static partial class AuditRegression {
         Test("SECURITY.CustomPresetPersistenceIsInformedAndSessionOnlyByDefault", CustomPresetPersistenceIsInformedAndSessionOnlyByDefault);
         Test("CONFIG.MainPreferencesAndTrayExitSurviveRestartAndWriteFailure", MainPreferencesAndTrayExitSurviveRestartAndWriteFailure);
         Test("LIFETIME.TrayExitWaitsForRealTransferAndSessionPresetIsNotSaved", TrayExitWaitsForRealTransferAndSessionPresetIsNotSaved);
+        Test("SECURITY.StaticToolPathsDoNotFallbackOrRebind", StaticToolPathsDoNotFallbackOrRebind);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
         Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);
         Test("CURRENT_O008.UpdaterPartialPathsAreUnique", UpdaterPartialPathsAreUnique);

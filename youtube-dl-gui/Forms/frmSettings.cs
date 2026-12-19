@@ -428,20 +428,14 @@ public partial class frmSettings : LocalizedForm {
         Math.Max(Control.Minimum, Math.Min(Control.Maximum, Value));
 
     private void LoadSettings() {
-        if (Verification.YoutubeDlAvailable) {
-            txtSettingsGeneralYoutubeDlPath.Text = Verification.YoutubeDlPath;
-        }
-        else {
-            txtSettingsGeneralYoutubeDlPath.Text = Verification.GetExpectedYoutubeDlPath();
-        }
+        txtSettingsGeneralYoutubeDlPath.Text = General.UseStaticYtdl
+            ? General.ytdlPath
+            : Verification.YoutubeDlPath ?? Verification.GetExpectedYoutubeDlPath();
         chkSettingsGeneralUseStaticYoutubeDl.Checked = General.UseStaticYtdl;
 
-        if (Verification.FfmpegAvailable) {
-            txtSettingsGeneralFFmpegPath.Text = Verification.FFmpegPath;
-        }
-        else {
-            txtSettingsGeneralFFmpegPath.Text = Verification.GetExpectedFfmpegPath();
-        }
+        txtSettingsGeneralFFmpegPath.Text = General.UseStaticFFmpeg
+            ? General.ffmpegPath
+            : Verification.FFmpegPath ?? Verification.GetExpectedFfmpegPath();
         chkSettingsGeneralUseStaticFFmpeg.Checked = General.UseStaticFFmpeg;
 
         chkSettingsGeneralCheckForUpdatesOnLaunch.Checked = General.CheckForUpdatesOnLaunch;
@@ -741,14 +735,17 @@ public partial class frmSettings : LocalizedForm {
     #region General
     private void chkSettingsGeneralUseStaticYoutubeDl_CheckedChanged(object sender, EventArgs e) {
     }
-    private void btnSettingsGeneralBrowseYoutubeDl_Click(object sender, EventArgs e) {
+    private void btnSettingsGeneralBrowseYoutubeDl_Click(object sender, EventArgs e) =>
+        BrowseStaticDownloader(dialog => dialog.ShowDialog(this));
+
+    internal void BrowseStaticDownloader(Func<OpenFileDialog, DialogResult> present) {
         using OpenFileDialog ofd = new() {
             Title = Language.ofdTitleYoutubeDl,
             Filter = Language.ofdFilterYoutubeDl + " (*.EXE)|*.exe",
             FileName = Verification.GetYoutubeDlProvider(true)
         };
 
-        if (ofd.ShowDialog() == DialogResult.OK) {
+        if (present(ofd) == DialogResult.OK) {
             txtSettingsGeneralYoutubeDlPath.Text = ofd.FileName;
             chkSettingsGeneralUseStaticYoutubeDl.Checked = true;
         }
@@ -756,14 +753,17 @@ public partial class frmSettings : LocalizedForm {
 
     private void chkSettingsGeneralUseStaticFFmpeg_CheckedChanged(object sender, EventArgs e) {
     }
-    private void btnSettingsGeneralBrowseFFmpeg_Click(object sender, EventArgs e) {
+    private void btnSettingsGeneralBrowseFFmpeg_Click(object sender, EventArgs e) =>
+        BrowseStaticFfmpeg(dialog => dialog.ShowDialog(this));
+
+    internal void BrowseStaticFfmpeg(Func<OpenFileDialog, DialogResult> present) {
         using OpenFileDialog ofd = new() {
             Title = Language.ofdTitleFFmpeg,
             Filter = Language.ofdFilterFFmpeg + " (*.EXE)|*.exe",
             FileName = "ffmpeg.exe"
         };
 
-        if (ofd.ShowDialog() == DialogResult.OK) {
+        if (present(ofd) == DialogResult.OK) {
             txtSettingsGeneralFFmpegPath.Text = ofd.FileName;
             chkSettingsGeneralUseStaticFFmpeg.Checked = true;
         }
@@ -1015,8 +1015,8 @@ public partial class frmSettings : LocalizedForm {
         }
         Downloads.YtdlType = selectedProvider;
         Verification.RefreshYoutubeDlLocation();
-        if (!Verification.YoutubeDlAvailable)
-            txtSettingsGeneralYoutubeDlPath.Text = Verification.GetExpectedYoutubeDlPath();
+        if (!chkSettingsGeneralUseStaticYoutubeDl.Checked)
+            txtSettingsGeneralYoutubeDlPath.Text = Verification.YoutubeDlPath ?? Verification.GetExpectedYoutubeDlPath();
     }
     private void chkSettingsDownloadsForceIpv4_CheckedChanged(object sender, EventArgs e) {
         if (chkSettingsDownloadsForceIpv4.Checked && chkSettingsDownloadsForceIpv6.Checked) {

@@ -17,6 +17,8 @@ public partial class frmExtendedConverter : LocalizedForm {
     internal frmExtendedConverter(Action<string> reportConversionError) {
         ReportConversionError = reportConversionError ?? throw new ArgumentNullException(nameof(reportConversionError));
         InitializeComponent();
+        // Conversion offsets are elapsed durations, not times of day.
+        tpStartingTime.DateBasedTime = tpEndingTime.DateBasedTime = false;
 
         cbVideoPreset.SelectedIndex = 5;
         cbVideoProfile.SelectedIndex = 1;

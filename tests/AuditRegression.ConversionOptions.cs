@@ -107,6 +107,38 @@ internal static partial class AuditRegression {
     }
 
     static partial void RunConversionOptionTests() {
+        Test("CONVERSION.OffsetsBeyondTwentyFourHoursSurviveUiAndArguments", () => {
+            using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter")) {
+                object details = New("youtube_dl_gui.ExtendedConversionDetails", "input.mkv");
+                Type type = details.GetType();
+                Field(form, "SelectedConversion", details);
+                Set(type, details, "OutputFilePath", "output.mkv");
+                Set(type, details, "InfoRetrieved", true);
+                object video = New("youtube_dl_gui.FfprobeSubdata+Stream");
+                Set(video.GetType(), video, "index", 0);
+                ((IList)Get(details, "VideoStreams")).Add(video);
+                ((IList)Get(details, "VideoItems")).Add(new ListViewItem("video") { Checked = true, Tag = video });
+                ((CheckBox)Field(form, "chkCopyCodecs")).Checked = true;
+                foreach (string name in new[] { "tpStartingTime", "tpEndingTime" }) {
+                    object picker = Field(form, name);
+                    Equal(false, Get(picker, "DateBasedTime"));
+                    TextBox display = (TextBox)Field(picker, "TimeDisplay");
+                    string value = name == "tpStartingTime" ? "25:01:02.003" : "48:00:00.000";
+                    Field(picker, "SpecifyingNumbers", true);
+                    display.Text = value;
+                    Call(picker.GetType(), picker, "TimeDisplay_LostFocus", display, EventArgs.Empty);
+                    Equal(value, display.Text);
+                }
+                Call(form.GetType(), form, "SaveMediaOptions");
+                Equal("25:1:2.003", Get(details, "StartTime").ToString());
+                Equal("48:00:00", Get(details, "EndTime").ToString());
+                Require((bool)Call(type, details, "GenerateArguments"), "Conversion arguments were not generated");
+                string args = (string)Get(details, "Arguments");
+                Require(args.Contains("-ss 25:1:2.003 ") && args.Contains("-to 48:00:00 "), "Offsets were lost: " + args);
+                Call(form.GetType(), form, "LoadMediaOptions");
+                Equal("25:01:02.003", ((TextBox)Field(Field(form, "tpStartingTime"), "TimeDisplay")).Text);
+            }
+        });
         Test("CONVERSION.ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch", ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch);
         Test("N001.ConverterPresetDropdownMatchesEnum", () => {
             using (Form form = (Form)New("youtube_dl_gui.frmExtendedConverter")) {

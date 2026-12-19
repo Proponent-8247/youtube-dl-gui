@@ -157,6 +157,8 @@ internal static partial class AuditRegression {
             return RunUpdaterFatalChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--conversion-guard-child")
             return RunExtendedConverterGuardChild(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--session-quota-child")
+            return RunSessionQuotaChild(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--clipboard-exit-child")
             return RunActualClipboardExitChild(args[1], args[2]);
         if (args.Contains("--simulate") || args.Contains("-show_streams")) {
@@ -195,6 +197,19 @@ internal static partial class AuditRegression {
                 return 0;
             }
             if (args[1] == "exit") { Console.Error.Write("fixture failure"); return 7; }
+            if (args[1] == "session-flood" || args[1] == "session-locked") {
+                int lines = args[1] == "session-flood" ? 3072 : 64;
+                string block = new string('x', 4095);
+                Thread stderr = new Thread(() => {
+                    for (int i = 0; i < lines; i++) Console.Error.WriteLine(block);
+                });
+                stderr.Start();
+                for (int i = 0; i < lines; i++) Console.WriteLine(block);
+                stderr.Join();
+                Console.WriteLine("AUDIT-QUOTA-OUT-END");
+                Console.Error.WriteLine("AUDIT-QUOTA-ERR-END");
+                return 0;
+            }
             if (args[1] == "large") { Console.Write(new string('x', 1048576)); return 0; }
             if (args[1] == "stdin") { Console.In.ReadToEnd(); Console.Write("EOF"); return 0; }
             return 2;

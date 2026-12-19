@@ -479,6 +479,47 @@ internal static partial class AuditRegression {
             }
             finally { Set(saved, null, "AudioVBRQuality", originalQuality); }
         });
+        Test("Config.ConversionValuesAreBoundedBeforeSettingsOpens", () => {
+            string root = Path.Combine(Environment.CurrentDirectory, "convert-config-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try {
+                foreach (string mode in new[] { "conversion-invalid", "conversion-valid" }) {
+                    bool valid = mode == "conversion-valid";
+                    File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                        "[Converts]\r\nvideoBitrate=" + (valid ? "99999999" : "-5") +
+                        "\r\naudioBitrate=" + (valid ? "99999999" : "2147483647") +
+                        "\r\nvideoCRF=" + (valid ? "51" : "52") +
+                        "\r\nvideoPreset=" + (valid ? "8" : "-1") +
+                        "\r\nvideoProfile=" + (valid ? "5" : "2147483647") + "\r\n");
+                    using (Process child = Process.Start(new ProcessStartInfo(Self,
+                        "--profile-roundtrip-child " + Escape(App.Location) + " " + mode) {
+                        WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                    })) {
+                        Require(WaitForHarnessChild(child, 15000), "Conversion config fixture timed out");
+                        Equal(0, child.ExitCode);
+                    }
+                }
+            }
+            finally { Directory.Delete(root, true); }
+        });
+        Test("ProviderFormats.LegacyContainersApplyWithoutMerge", () => {
+            Type format = T("youtube_dl_gui.VideoFormatType");
+            using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+                foreach (int provider in new[] { 0, 1, 2, 3 }) {
+                    Set(fixture.Downloads, null, "YtdlType", provider);
+                    foreach (string container in new[] { "mkv", "webm" }) {
+                        using (IDisposable request = (IDisposable)NewProviderBoundaryDownloader(false)) {
+                            Set(request.GetType(), request, "VideoFormat", Enum.Parse(format, container));
+                            string args = Generate(request);
+                            string expected = provider < 2 ? "--remux-video " + container :
+                                "--merge-output-format " + container + " --recode-video " + container;
+                            Require(args.Contains(expected), "Missing container postprocessing for " + provider + "/" + container);
+                            Equal(provider < 2, args.Contains("--remux-video"));
+                        }
+                    }
+                }
+            }
+        });
         Test("ProviderFormats.CappedPresetsCannotFallBackAboveRequestedResolution", () => {
             Type formats = T("youtube_dl_gui.Formats");
             Type quality = T("youtube_dl_gui.VideoQualityType");

@@ -4,17 +4,27 @@ using System.IO;
 using System.Threading;
 internal static class ThumbnailFixture {
     private static void WriteFixtureIdentity(string path) {
-        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        using (Process current = Process.GetCurrentProcess()) {
-            string image = System.Reflection.Assembly.GetExecutingAssembly().Location;
-            File.WriteAllText(temp, current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
-                current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + image);
-        }
+        // Keep the temporary component short for deeply nested fixture roots.
+        string temp = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), Path.GetRandomFileName());
+        bool owned = false;
         try {
+            using (Process current = Process.GetCurrentProcess())
+            using (FileStream stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                owned = true;
+                string image = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                using (StreamWriter writer = new StreamWriter(stream))
+                    writer.Write(current.Id.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" +
+                        current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + image);
+            }
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
+            owned = false;
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        catch (Exception ex) {
+            Console.Error.WriteLine("Fixture identity publication failed: " + ex);
+            throw;
+        }
+        finally { if (owned && File.Exists(temp)) File.Delete(temp); }
     }
 
     [STAThread]

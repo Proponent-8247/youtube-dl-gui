@@ -260,10 +260,10 @@ internal static class Formats {
         return Format switch {
             VideoFormatType.avi => "--recode-video avi",
             VideoFormatType.flv => "--recode-video flv",
-            VideoFormatType.mkv => SupportsRemux ? "--remux-video mkv" : "--merge-output-format mkv",
+            VideoFormatType.mkv => SupportsRemux ? "--remux-video mkv" : "--merge-output-format mkv --recode-video mkv",
             VideoFormatType.mp4 => "--recode-video mp4",
             VideoFormatType.ogg => "--recode-video ogg",
-            VideoFormatType.webm => SupportsRemux ? "--remux-video webm" : "--merge-output-format webm",
+            VideoFormatType.webm => SupportsRemux ? "--remux-video webm" : "--merge-output-format webm --recode-video webm",
             _ => string.Empty,
         };
     }

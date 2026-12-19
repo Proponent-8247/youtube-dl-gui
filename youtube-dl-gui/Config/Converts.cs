@@ -3,19 +3,22 @@ namespace youtube_dl_gui;
 internal static class Converts {
     private const string ConfigName = "Converts";
 
+    private static int InRange(int value, int maximum, int fallback) =>
+        value >= 0 && value <= maximum ? value : fallback;
+
     static Converts() {
         Log.Write("Loading Converter config.");
 
         fdetectFiletype = IniProvider.Read(detectFiletype, true, ConfigName);
         fclearOutput = IniProvider.Read(clearOutput, false, ConfigName);
         fclearInput = IniProvider.Read(clearInput, false, ConfigName);
-        fvideoBitrate = IniProvider.Read(videoBitrate, 7500, ConfigName);
-        fvideoPreset = IniProvider.Read(videoPreset, 5, ConfigName);
-        fvideoProfile = IniProvider.Read(videoProfile, 1, ConfigName);
-        fvideoCRF = IniProvider.Read(videoCRF, 8, ConfigName);
+        fvideoBitrate = InRange(IniProvider.Read(videoBitrate, 7500, ConfigName), 99999999, 7500);
+        fvideoPreset = InRange(IniProvider.Read(videoPreset, 5, ConfigName), 8, 5);
+        fvideoProfile = InRange(IniProvider.Read(videoProfile, 1, ConfigName), 5, 1);
+        fvideoCRF = InRange(IniProvider.Read(videoCRF, 8, ConfigName), 51, 8);
         fvideoFastStart = IniProvider.Read(videoFastStart, false, ConfigName);
         fhideFFmpegCompile = IniProvider.Read(hideFFmpegCompile, false, ConfigName);
-        faudioBitrate = IniProvider.Read(audioBitrate, 256, ConfigName);
+        faudioBitrate = InRange(IniProvider.Read(audioBitrate, 256, ConfigName), 99999999, 256);
         fvideoUseBitrate = IniProvider.Read(videoUseBitrate, false, ConfigName);
         fvideoUsePreset = IniProvider.Read(videoUsePreset, false, ConfigName);
         fvideoUseProfile = IniProvider.Read(videoUseProfile, false, ConfigName);
@@ -60,6 +63,7 @@ internal static class Converts {
     public static int videoBitrate {
         get => fvideoBitrate;
         set {
+            value = InRange(value, 99999999, 7500);
             if (fvideoBitrate != value) {
                 IniProvider.Write(value, ConfigName, nameof(videoBitrate));
                 fvideoBitrate = value;
@@ -71,6 +75,7 @@ internal static class Converts {
     public static int videoPreset {
         get => fvideoPreset;
         set {
+            value = InRange(value, 8, 5);
             if (fvideoPreset != value) {
                 IniProvider.Write(value, ConfigName, nameof(videoPreset));
                 fvideoPreset = value;
@@ -82,6 +87,7 @@ internal static class Converts {
     public static int videoProfile {
         get => fvideoProfile;
         set {
+            value = InRange(value, 5, 1);
             if (fvideoProfile != value) {
                 IniProvider.Write(value, ConfigName, nameof(videoProfile));
                 fvideoProfile = value;
@@ -93,6 +99,7 @@ internal static class Converts {
     public static int videoCRF {
         get => fvideoCRF;
         set {
+            value = InRange(value, 51, 8);
             if (fvideoCRF != value) {
                 IniProvider.Write(value, ConfigName, nameof(videoCRF));
                 fvideoCRF = value;
@@ -126,6 +133,7 @@ internal static class Converts {
     public static int audioBitrate {
         get => faudioBitrate;
         set {
+            value = InRange(value, 99999999, 256);
             if (faudioBitrate != value) {
                 IniProvider.Write(value, ConfigName, nameof(audioBitrate));
                 faudioBitrate = value;

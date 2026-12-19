@@ -598,6 +598,16 @@ internal static partial class AuditRegression {
             App = Assembly.LoadFrom(assemblyPath);
             Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
             Type ini = T("youtube_dl_gui.IniProvider");
+            if (mode == "conversion-invalid" || mode == "conversion-valid") {
+                bool valid = mode == "conversion-valid";
+                object conversion = New("youtube_dl_gui.ConvertInfo", "input.mkv", "output.mp4");
+                Equal(valid ? 99999999 : 7500, Get(conversion, "VideoBitrate"));
+                Equal(valid ? 99999999 : 256, Get(conversion, "AudioBitrate"));
+                Equal(valid ? 51 : 8, Get(conversion, "VideoCRF"));
+                Equal(valid ? 8 : 5, Get(conversion, "VideoPreset"));
+                Equal(valid ? 5 : 1, Get(conversion, "VideoProfile"));
+                return 0;
+            }
             const string section = "AuditProfileRestart";
             string longArgument = string.Concat(Enumerable.Repeat("--match-title a|b ", 1200)) + "--end-argument";
             string longSchema = string.Concat(Enumerable.Repeat("%(id)s.%(ext)s|", 1200)) + "%(title)s.%(ext)s";

@@ -258,7 +258,7 @@ public partial class frmConverter : LocalizedProcessingForm {
 
                 case ConversionType.Audio:
                     if (CurrentConversion.AudioUseBitrate) {
-                        ArgumentsBuffer.Add($"-ab {CurrentConversion.AudioBitrate * 1000}");
+                        ArgumentsBuffer.Add($"-ab {CurrentConversion.AudioBitrate * 1000L}");
                     }
                     break;
 

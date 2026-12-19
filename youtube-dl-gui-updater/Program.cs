@@ -42,20 +42,24 @@ static class Program {
     [STAThread]
     static int Main(string[] args) {
         Log.InstallProductionExceptionHandlers();
+        bool coupled = args.Any(arg => arg.Equals("-pid", StringComparison.OrdinalIgnoreCase)
+            || arg.Equals("-pipe", StringComparison.OrdinalIgnoreCase)
+            || arg.Equals("-hwnd", StringComparison.OrdinalIgnoreCase));
+        // Coupled stubs execute from an owned private directory. Keep the
+        // caller's installation working directory for locale and diagnostics.
+        string configRoot = coupled ? Environment.CurrentDirectory : ApplicationPath;
 #if DEBUG
         Language.LoadInternalEnglish();
 #else
         var Value = new StringBuilder(65535);
-        NativeMethods.GetPrivateProfileString("youtube-dl-gui", "LanguageFile", "${empty}", Value, 65535, Path.Combine(ApplicationPath, "youtube-dl-gui.ini"));
+        NativeMethods.GetPrivateProfileString("youtube-dl-gui", "LanguageFile", "${empty}", Value, 65535, Path.Combine(configRoot, "youtube-dl-gui.ini"));
         string LanguageFile = Value.ToString() == "${empty}" ? null : Value.ToString();
-        Language.LoadLanguage(string.IsNullOrWhiteSpace(LanguageFile) ? null : Path.Combine(ApplicationPath, "lang", LanguageFile));
+        Language.LoadLanguage(string.IsNullOrWhiteSpace(LanguageFile) ? null : Path.Combine(configRoot, "lang", LanguageFile));
 #endif
 
         string? PipeName = null;
         int ProcessID = 0;
-        bool coupled = args.Any(arg => arg.Equals("-pid", StringComparison.OrdinalIgnoreCase)
-            || arg.Equals("-pipe", StringComparison.OrdinalIgnoreCase)
-            || arg.Equals("-hwnd", StringComparison.OrdinalIgnoreCase));
+
         if (args.Length > 0) {
             bool BreakLoop = false;
             for (int i = 0; i < args.Length; i++) {
@@ -113,8 +117,8 @@ static class Program {
 
         murrty.controls.natives.Consts.UpdateHand();
 
-        if (Environment.CurrentDirectory != ApplicationPath)
-            Environment.CurrentDirectory = ApplicationPath;
+        if (Environment.CurrentDirectory != configRoot)
+            Environment.CurrentDirectory = configRoot;
 
 #if DEBUG
         if (args.Length == 1 && args[0].Equals("--audit-direct-fetch-cancel", StringComparison.Ordinal)) {

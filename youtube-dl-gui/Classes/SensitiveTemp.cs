@@ -18,7 +18,19 @@ internal static class SensitiveTemp {
     }
     private static readonly SecurityIdentifier SystemUser = new(WellKnownSidType.LocalSystemSid, null);
 
-    private static bool KnownFile(string name) => name is "provider.conf" or "session.log";
+    private const string UpdaterFile = "youtube-dl-gui-updater.exe";
+    private static bool KnownFile(string name) => name is "provider.conf" or "session.log" or UpdaterFile;
+
+    private static bool UpdaterMayBeRunning() {
+        try {
+            Process[] processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(UpdaterFile));
+            try { return processes.Length != 0; }
+            finally { foreach (Process process in processes) process.Dispose(); }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) {
+            return true;
+        }
+    }
 
     private static bool IsPrivate(FileSystemSecurity security, SecurityIdentifier user) {
         if (!security.AreAccessRulesProtected || !user.Equals(security.GetOwner(typeof(SecurityIdentifier)))) return false;
@@ -31,7 +43,18 @@ internal static class SensitiveTemp {
     }
 
     internal static string Create(string name, string content) {
-        if (!KnownFile(name)) throw new ArgumentException("Unknown private temporary file.", nameof(name));
+        if (name is not ("provider.conf" or "session.log"))
+            throw new ArgumentException("Unknown private temporary text file.", nameof(name));
+        return CreateOwned(name, file => {
+            using StreamWriter writer = new(file, new UTF8Encoding(false), 4096, leaveOpen: true);
+            writer.Write(content);
+        });
+    }
+
+    internal static string CreateUpdater(byte[] content) =>
+        CreateOwned(UpdaterFile, file => file.Write(content, 0, content.Length));
+
+    private static string CreateOwned(string name, Action<FileStream> write) {
         SecurityIdentifier user = CurrentUser;
         using Process process = Process.GetCurrentProcess();
         string directory = Path.Combine(Path.GetTempPath(),
@@ -60,12 +83,12 @@ internal static class SensitiveTemp {
                 throw new IOException("Private temporary directory ownership could not be verified.");
             using FileStream file = new(path, FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
                 4096, FileOptions.None, fileSecurity);
-            using StreamWriter writer = new(file, new UTF8Encoding(false));
-            writer.Write(content);
+            write(file);
+            file.Flush(true);
             return path;
         }
         catch {
-            if (created) TryRemoveDirectory(directory, user);
+            if (created) TryRemoveDirectory(directory, user, name == UpdaterFile);
             throw;
         }
     }
@@ -86,7 +109,7 @@ internal static class SensitiveTemp {
         }
     }
 
-    private static bool TryRemoveDirectory(string directory, SecurityIdentifier user) {
+    private static bool TryRemoveDirectory(string directory, SecurityIdentifier user, bool allowUpdater = false) {
         try {
             if (!OwnedName.IsMatch(Path.GetFileName(directory)) ||
                 (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0 ||
@@ -96,7 +119,8 @@ internal static class SensitiveTemp {
             if (entries.Length > 1) return false;
             if (entries.Length == 1) {
                 string file = entries[0];
-                if (!KnownFile(Path.GetFileName(file)) ||
+                string name = Path.GetFileName(file);
+                if (!KnownFile(name) || (name == UpdaterFile && (!allowUpdater || UpdaterMayBeRunning())) ||
                     (File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
                     !IsPrivate(File.GetAccessControl(file), user)) return false;
                 using (FileStream guard = new(file, FileMode.Open, FileAccess.Read, FileShare.None)) {
@@ -115,10 +139,14 @@ internal static class SensitiveTemp {
         string? directory = Path.GetDirectoryName(path);
         if (directory is null || !string.Equals(Path.GetDirectoryName(directory),
             Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)) return false;
-        return TryRemoveDirectory(directory, CurrentUser);
+        return TryRemoveDirectory(directory, CurrentUser, Path.GetFileName(path) == UpdaterFile);
     }
 
-    internal static int Scavenge() {
+    internal static int Scavenge() => ScavengeCore(false);
+
+    internal static int ScavengeUpdaters() => ScavengeCore(true);
+
+    private static int ScavengeCore(bool allowUpdater) {
         int removed = 0;
         SecurityIdentifier user = CurrentUser;
         try {
@@ -127,7 +155,7 @@ internal static class SensitiveTemp {
                 if (!match.Success || !int.TryParse(match.Groups[1].Value, out int pid) || pid <= 0 ||
                     !long.TryParse(match.Groups[2].Value, out long started) || started <= 0 ||
                     !IsDefinitelyStale(pid, started)) continue;
-                if (TryRemoveDirectory(directory, user)) removed++;
+                if (TryRemoveDirectory(directory, user, allowUpdater)) removed++;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException) { }

@@ -122,6 +122,36 @@ internal static partial class AuditRegression {
                 if (File.Exists(valid)) File.Delete(valid);
             }
         });
+        Test("SECURITY.EmbeddedUpdaterUsesOwnedPrivateCreateOnlyFiles", () => {
+            Type temp = T("youtube_dl_gui.SensitiveTemp");
+            Type updaterType = T("youtube_dl_gui.Updater");
+            byte[] bytes = (byte[])T("youtube_dl_gui.Properties.Resources").GetProperty("youtube_dl_gui_updater", All).GetValue(null, null);
+            string oldDirectory = Environment.CurrentDirectory;
+            string root = Path.Combine(oldDirectory, "updater-owner-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            string legacy = Path.Combine(root, "youtube-dl-gui-updater.exe");
+            File.WriteAllText(legacy, "unowned sentinel");
+            string first = null, second = null;
+            try {
+                Environment.CurrentDirectory = root;
+                first = (string)Call(temp, null, "CreateUpdater", bytes);
+                second = (string)Call(temp, null, "CreateUpdater", bytes);
+                Require(!string.Equals(first, second, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(first, legacy, StringComparison.OrdinalIgnoreCase),
+                    "Updater staging reused an existing path");
+                Equal(true, Call(updaterType, null, "UpdaterFileMatchesKnownHash", first));
+                Equal(true, Call(updaterType, null, "UpdaterFileMatchesKnownHash", second));
+                Call(temp, null, "ScavengeUpdaters");
+                Require(File.Exists(first) && File.Exists(second), "Startup cleanup removed a live owner's updater");
+                Equal("unowned sentinel", File.ReadAllText(legacy));
+            }
+            finally {
+                Environment.CurrentDirectory = oldDirectory;
+                if (first != null) Call(temp, null, "Remove", first);
+                if (second != null) Call(temp, null, "Remove", second);
+                Directory.Delete(root, true);
+            }
+        });
         Test("O010.UpdaterHashMismatchHasNoIgnoreOverride", VerifyUpdaterMismatchCannotBeIgnored);
         Test("N005.ReleaseArchiveAndChecksumsMatchBuiltFiles", () => {
             string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));

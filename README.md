@@ -85,6 +85,8 @@ Provider authentication configuration and raw session diagnostics are written on
 
 The quick downloader, extended downloader and converter display only the most recent 1,048,576 UTF-16 characters of transfer output. An explicit truncation notice appears when older visible output is discarded; the separate session-history export retains its own existing budget and retention rules.
 
+Application-update stubs are extracted to unique current-user/SYSTEM private temporary directories, verified against the embedded build hash, and launched without overwriting the installation's old `youtube-dl-gui-updater.exe`. The existing startup cleanup preference applies only to stale, owned private stubs; cleanup defers while an updater may still be running and preserves foreign, locked or ambiguous objects. Review legacy standalone updater files manually.
+
 The main application writes only the latest eligible exception to `error.log` when error-file logging is enabled. Older timestamped `ex_*.log` files are not automatically deleted. Detailed-error dialogs can be disabled without changing the diagnostic content of eligible file logs. Suppression applies to nonfatal, nonretriable errors, including thread exceptions; retryable and terminating errors remain visible and are eligible for file logging. The standalone updater retains its separate logging contract.
 
 # Compatible sites

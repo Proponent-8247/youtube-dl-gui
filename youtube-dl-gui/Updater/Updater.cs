@@ -416,7 +416,7 @@ internal static class Updater {
                 StartInfo = new ProcessStartInfo {
                     Arguments = $"-pid {current.Id} -pipe {name}",
                     FileName = path,
-                    WorkingDirectory = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory,
+                    WorkingDirectory = Environment.CurrentDirectory,
                     UseShellExecute = false,
                 }
             };
@@ -500,40 +500,25 @@ internal static class Updater {
             return;
         }
 
-        string UpdaterPath = Environment.CurrentDirectory + Path.DirectorySeparatorChar + "youtube-dl-gui-updater.exe";
-
-        // Delete the file that already exists
-        if (File.Exists(UpdaterPath)) {
-            if (Program.CalculateSha256Hash(UpdaterPath) != KnownUpdaterHash.ToLowerInvariant()) {
-                // Delete the old one & Write the one from resource.
-                File.Delete(UpdaterPath);
-
-                // Write it.
-                File.WriteAllBytes(UpdaterPath, Properties.Resources.youtube_dl_gui_updater);
-            }
-        }
-        else {
-            // Write it.
-            File.WriteAllBytes(UpdaterPath, Properties.Resources.youtube_dl_gui_updater);
-        }
-
-        // Sanity check the updater. A cryptographic mismatch is terminal; user consent cannot make untrusted bytes safe.
-        if (!UpdaterFileMatchesKnownHash(UpdaterPath)) {
-            Log.MessageBox("The updater failed its SHA-256 integrity check and will not be executed.", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            try {
-                File.Delete(UpdaterPath);
-            }
-            catch (Exception ex) {
-                Log.Write($"Failed to remove the untrusted updater after its integrity check failed: {ex.Message}");
-            }
-            return;
-        }
-
+        string? updaterPath = null;
+        bool launched = false;
         try {
-            LaunchUpdater(UpdaterPath, approved);
+            // Never adopt, overwrite or delete a legacy same-name executable.
+            updaterPath = SensitiveTemp.CreateUpdater(Properties.Resources.youtube_dl_gui_updater);
+            using FileStream guard = File.Open(updaterPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if ((File.GetAttributes(updaterPath) & FileAttributes.ReparsePoint) != 0 ||
+                NativeMethods.GetFileIdentity(guard).LinkCount != 1 || !UpdaterFileMatchesKnownHash(updaterPath)) {
+                Log.MessageBox("The updater failed its SHA-256 integrity check and will not be executed.", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            LaunchUpdater(updaterPath, approved);
+            launched = true;
         }
         catch (Exception ex) {
             Log.MessageBox("The application updater could not start: " + ex.Message);
+        }
+        finally {
+            if (!launched && updaterPath is not null) SensitiveTemp.Remove(updaterPath);
         }
     }
 

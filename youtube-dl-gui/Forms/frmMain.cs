@@ -182,14 +182,8 @@ public partial class frmMain : LocalizedForm {
             cbSchema.SelectedIndex = cbSchema.Items.Count - 1;
         }
 
-        if (General.DeleteUpdaterOnStartup) {
-            try {
-                System.IO.File.Delete(Environment.CurrentDirectory + "\\youtube-dl-gui-updater.exe");
-            }
-            catch (Exception ex) {
-                Log.Write($"Failed to delete the updater during startup cleanup: {ex.Message}");
-            }
-        }
+        if (General.DeleteUpdaterOnStartup)
+            SensitiveTemp.ScavengeUpdaters();
         // Backup cleanup is intentionally deferred until the actual
         // startup confirmation in Shown; never delete a fixed .old by name.
     }

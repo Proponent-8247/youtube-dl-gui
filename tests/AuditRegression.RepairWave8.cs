@@ -589,6 +589,196 @@ internal static partial class AuditRegression {
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
+    private static void ConfigureMainLifecycleFixture() {
+        Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+        Type general = T("youtube_dl_gui.General");
+        Set(general, null, "CheckForUpdatesOnLaunch", false);
+        Set(general, null, "AutoUpdateYoutubeDl", false);
+        Set(general, null, "DeleteUpdaterOnStartup", false);
+        Set(general, null, "ClearClipboardOnDownload", false);
+        Type downloads = T("youtube_dl_gui.Downloads");
+        Set(downloads, null, "ExtendedDownloaderPreferExtendedForm", false);
+        Set(downloads, null, "downloadPath", Environment.CurrentDirectory);
+        Set(downloads, null, "CloseDownloaderAfterFinish", true);
+    }
+
+    private static int RunMainPreferencesChild(string assemblyPath, string mode, int stored) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            ConfigureMainLifecycleFixture();
+            Type main = T("youtube_dl_gui.frmMain");
+            Type saved = T("youtube_dl_gui.Saved");
+            string[] radioNames = { "rbConvertVideo", "rbConvertAudio", "rbConvertCustom", "rbConvertAuto", "rbConvertAutoFFmpeg" };
+            int[] codes = { 0, 1, 2, -1, 6 };
+            int index = Array.IndexOf(codes, stored);
+            using (Form form = (Form)New("youtube_dl_gui.frmMain")) {
+                if (mode == "read") {
+                    Call(main, form, "frmMain_Load", form, EventArgs.Empty);
+                    int selected = index < 0 ? 0 : index;
+                    foreach (string name in radioNames)
+                        Equal(name == radioNames[selected], ((RadioButton)Field(form, name)).Checked);
+                    Equal(true, ((RadioButton)Field(form, "rbAudio")).Checked);
+                }
+                else {
+                    form.Show();
+                    Application.DoEvents();
+                    if (mode == "failure") {
+                        string path = Path.Combine(Environment.CurrentDirectory, "youtube-dl-gui.ini");
+                        form.Size = new System.Drawing.Size(form.Width + 31, form.Height + 27);
+                        string warning = null;
+                        var closing = new FormClosingEventArgs(CloseReason.UserClosing, false);
+                        using (FileStream locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                            Call(main, form, "SaveBeforeClosing", closing, (Action<string>)(message => warning = message));
+                        Equal(true, closing.Cancel);
+                        Require(form.Visible && !form.IsDisposed && form.Opacity == 1, "Failed close stranded the main form");
+                        Require(warning != null && warning.Contains("remains open"), "Close failure was not reported");
+                        Equal(true, ((NotifyIcon)Field(form, "trayIcon")).Visible);
+                    }
+                    else {
+                        ((RadioButton)Field(form, radioNames[index])).Checked = true;
+                        ((RadioButton)Field(form, "rbAudio")).Checked = true;
+                    }
+                    Call(main, form, "cmTrayExit_Click", form, EventArgs.Empty);
+                    Require(!form.Visible && form.IsDisposed, "Ordinary tray Exit did not close the form");
+                    if (mode != "failure") Equal(stored, StaticInt(saved, "convertType"));
+                    File.WriteAllText("main-closed.marker", "closed");
+                }
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 11; }
+    }
+
+    private static void MainPreferencesAndTrayExitSurviveRestartAndWriteFailure() {
+        string root = Path.Combine(Environment.CurrentDirectory, "main-preferences-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            Action<string, int> run = (mode, code) => {
+                string marker = Path.Combine(root, "main-closed.marker");
+                File.Delete(marker);
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--main-preferences-child " + Escape(App.Location) + " " + mode + " " + code) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardError = true, RedirectStandardOutput = true
+                })) {
+                    Task<string> stderr = child.StandardError.ReadToEndAsync();
+                    Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+                    Require(WaitForHarnessChild(child, 15000), "Main preferences child hung");
+                    Require(Task.WaitAll(new Task[] { stdout, stderr }, 2000), "Main preferences child output did not close");
+                    Require(child.ExitCode == 0, "Main preferences " + mode + "/" + code + ": " + stderr.Result);
+                }
+                if (mode != "read") Require(File.Exists(marker), "Tray exit bypassed the normal close continuation");
+            };
+            foreach (int code in new[] { 0, 1, 2, -1, 6 }) {
+                File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[Saved]\r\ndownloadType=1\r\n");
+                run("write", code);
+                run("read", code);
+            }
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[Saved]\r\ndownloadType=1\r\nconvertType=999\r\n");
+            run("read", 999);
+            run("failure", 0);
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
+    private static int RunGracefulTrayChild(string assemblyPath) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            ConfigureMainLifecycleFixture();
+            Type program = T("youtube_dl_gui.Program");
+            Type verification = T("youtube_dl_gui.Verification");
+            Set(verification, null, "YoutubeDlPath", Self);
+            Set(verification, null, "FFmpegPath", Self);
+            string pid = Path.Combine(Environment.CurrentDirectory, "provider.pid");
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "release");
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", pid);
+            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
+            using (Form main = (Form)New("youtube_dl_gui.frmMain"))
+            using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 25 }) {
+                Set(program, null, "QueueHandler", handler);
+                Set(program, null, "MainForm", main);
+                handler.Show();
+                object request = null;
+                Exception failure = null;
+                main.Shown += (sender, e) => {
+                    try {
+                        ((RadioButton)Field(main, "rbCustom")).Checked = true;
+                        ((ComboBox)Field(main, "cbCustomArguments")).Text = "--simulate --password AUDIT-PRESET-SECRET-SENTINEL";
+                        ((Control)Field(main, "txtUrl")).Text = "https://example.invalid/fixture";
+                        Call(main.GetType(), main, "DownloadDefaults", false);
+                        Form transfer = Application.OpenForms.Cast<Form>().Single(form => form.GetType().Name == "frmDownloader");
+                        request = Get(transfer, "CurrentDownload");
+                        Equal("--simulate --password AUDIT-PRESET-SECRET-SENTINEL", Get(request, "CustomArguments"));
+                        timer.Start();
+                    }
+                    catch (Exception ex) { failure = ex; main.Close(); }
+                };
+                timer.Tick += (sender, e) => {
+                    if (!File.Exists(pid)) return;
+                    timer.Stop();
+                    try {
+                        Equal(true, program.GetProperty("HasRunningActions", All).GetValue(null, null));
+                        Call(main.GetType(), main, "cmTrayExit_Click", main, EventArgs.Empty);
+                    }
+                    catch (Exception ex) { failure = ex; main.Close(); }
+                };
+                main.ShowDialog();
+                timer.Stop();
+                if (failure != null) throw failure;
+                Set(program, null, "MainForm", null);
+                Equal(true, program.GetProperty("HasRunningActions", All).GetValue(null, null));
+                // This is the actual post-ShowDialog shutdown boundary in Program.Main.
+                File.WriteAllText("main-closed.marker", "awaiting-actions");
+                Call(program, null, "AwaitActions");
+                Equal(false, program.GetProperty("HasRunningActions", All).GetValue(null, null));
+                Equal("Finished", Get(request, "Status").ToString());
+                Require(!File.ReadAllText("youtube-dl-gui.ini").Contains("AUDIT-PRESET-SECRET-SENTINEL"), "Main download/close persisted a session secret");
+                Require(!File.Exists("args.txt"), "Default mode persisted a custom argument file");
+                File.WriteAllText("graceful-exit.marker", "finished");
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 12; }
+    }
+
+    private static void TrayExitWaitsForRealTransferAndSessionPresetIsNotSaved() {
+        string root = Path.Combine(Environment.CurrentDirectory, "tray-graceful-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string pid = Path.Combine(root, "provider.pid");
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[General]\r\n[DownloadHistory]\r\nEnabled=False\r\n");
+            using (Process child = Process.Start(new ProcessStartInfo(Self,
+                "--graceful-tray-child " + Escape(App.Location)) {
+                WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardError = true, RedirectStandardOutput = true
+            })) {
+                Task<string> stderr = child.StandardError.ReadToEndAsync();
+                Task<string> stdout = child.StandardOutput.ReadToEndAsync();
+                try {
+                    PumpUntil(() => child.HasExited || File.Exists(Path.Combine(root, "main-closed.marker")), 12000, "Tray exit never reached the normal shutdown continuation");
+                    Require(!child.HasExited, "Tray exit hard-terminated the application before the transfer finished");
+                    Require(File.Exists(pid), "No real provider process was launched");
+                    using (Process provider = Process.GetProcessById(int.Parse(File.ReadAllText(pid)))) {
+                        Require(!provider.HasExited, "Provider ended before the release boundary");
+                        Thread.Sleep(250);
+                        Require(!child.HasExited && !provider.HasExited, "Tray exit interrupted a tracked transfer");
+                    }
+                    File.WriteAllText(pid + ".release", "complete");
+                    Require(WaitForHarnessChild(child, 15000), "Graceful shutdown did not finish");
+                    Require(Task.WaitAll(new Task[] { stdout, stderr }, 2000), "Graceful tray child output did not close");
+                    Require(child.ExitCode == 0, "Graceful tray child failed: " + stderr.Result);
+                    Require(File.Exists(Path.Combine(root, "graceful-exit.marker")), "Application did not reach its normal exit");
+                    AssertGone(pid);
+                }
+                finally { if (!child.HasExited) StopHarnessProcess(child); }
+            }
+        }
+        finally {
+            KillFixture(pid);
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
     private static void UpdaterPartialPathsAreUnique() {
         Assembly updater = LoadUpdaterAssembly();
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
@@ -653,6 +843,8 @@ internal static partial class AuditRegression {
         Test("CONFIG.PersistedVbrQualitySurvivesActualCliAndIpcDispatch", PersistedVbrQualitySurvivesActualCliAndIpcDispatch);
         Test("CONFIG.NativeProfileValuesSurviveFreshProcessAndAllTypes", NativeProfileValuesSurviveFreshProcessAndAllTypes);
         Test("SECURITY.CustomPresetPersistenceIsInformedAndSessionOnlyByDefault", CustomPresetPersistenceIsInformedAndSessionOnlyByDefault);
+        Test("CONFIG.MainPreferencesAndTrayExitSurviveRestartAndWriteFailure", MainPreferencesAndTrayExitSurviveRestartAndWriteFailure);
+        Test("LIFETIME.TrayExitWaitsForRealTransferAndSessionPresetIsNotSaved", TrayExitWaitsForRealTransferAndSessionPresetIsNotSaved);
         Test("F_O023.DocumentedArchiveAliasesAreParsed", DocumentedArchiveAliasesAreParsed);
         Test("Archive.ActualDispatchPreservesInputProviderAndNoSound", ArchiveDispatchUsesOneValidatedRequest);
         Test("CURRENT_O008.UpdaterPartialPathsAreUnique", UpdaterPartialPathsAreUnique);

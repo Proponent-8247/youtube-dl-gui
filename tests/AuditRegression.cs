@@ -135,6 +135,10 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 4 && args[0] == "--main-preferences-child")
+            return RunMainPreferencesChild(args[1], args[2], int.Parse(args[3], CultureInfo.InvariantCulture));
+        if (args.Length == 2 && args[0] == "--graceful-tray-child")
+            return RunGracefulTrayChild(args[1]);
         if (args.Length == 4 && args[0] == "--vbr-dispatch-child")
             return RunVbrDispatchChild(args[1], int.Parse(args[2], CultureInfo.InvariantCulture), int.Parse(args[3], CultureInfo.InvariantCulture));
         if (args.Length == 3 && args[0] == "--profile-roundtrip-child")
@@ -155,6 +159,13 @@ internal static partial class AuditRegression {
             if (string.IsNullOrEmpty(mode) || string.IsNullOrEmpty(pidPath)) return 2;
             File.WriteAllText(pidPath, Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
             if (mode == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
+            if (mode == "release") {
+                Stopwatch deadline = Stopwatch.StartNew();
+                while (!File.Exists(pidPath + ".release")) {
+                    if (deadline.ElapsedMilliseconds >= 20000) return 4;
+                    Thread.Sleep(25);
+                }
+            }
             Console.Write("{}");
             return 0;
         }

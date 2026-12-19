@@ -1110,9 +1110,7 @@ public partial class frmMain : LocalizedForm {
 
     private void DownloadDefaults(bool auth) =>
         StartDownload(Downloads.ExtendedDownloaderPreferExtendedForm, auth);
-    private void StartDownload(bool Extended, bool Authenticate) => StartDownloadCore(Extended, Authenticate, null);
-
-    internal void StartDownloadCore(bool Extended, bool Authenticate, Action<Form>? present) {
+    private void StartDownload(bool Extended, bool Authenticate) {
         if (txtUrl.Text.IsNullEmptyWhitespace()) {
             txtUrl.Focus();
             System.Media.SystemSounds.Exclamation.Play();
@@ -1252,7 +1250,7 @@ public partial class frmMain : LocalizedForm {
             Downloader = new frmDownloader(NewInfo);
         }
 
-        if (present is null) Downloader.Show(); else present(Downloader);
+        Downloader.Show();
 
         if (General.ClearURLOnDownload) {
             txtUrl.Clear();

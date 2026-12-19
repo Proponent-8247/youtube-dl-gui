@@ -1540,6 +1540,8 @@ internal static class DownloadHistory {
             string backupPath = archivePath + ".bak";
             HashSet<string> backupEntries = new(StringComparer.Ordinal);
             bool backupValid = TryReadArchive(backupPath, backupEntries, out string backupError);
+            if (IsArchiveBudgetError(backupError))
+                throw new InvalidOperationException(backupError + " The archive and backup were preserved.");
             if (preparedArchiveEntries.Any(entry => !entries.Contains(entry))) {
                 bool backupCoversPrepared = backupValid && preparedArchiveEntries.All(entry => backupEntries.Contains(entry));
                 lock (Sync) {
@@ -1922,6 +1924,7 @@ internal static class DownloadHistory {
     }
 
     private static string[] AdvancePreparedArchiveFloor(string archive, IReadOnlyCollection<string> entries) {
+        ValidateNativeArchiveBudget(entries);
         string[] current = GetPreparedArchiveFloor(archive);
         if (current.Length == entries.Count && current.All(entries.Contains)) return current;
         string[] updated = entries.OrderBy(entry => entry, StringComparer.Ordinal).ToArray();
@@ -1963,6 +1966,13 @@ internal static class DownloadHistory {
             string backup = archive + ".bak";
             HashSet<string> backupEntries = new(StringComparer.Ordinal);
             bool backupValid = TryReadArchive(backup, backupEntries, out string backupError);
+            if (IsArchiveBudgetError(primaryError) || IsArchiveBudgetError(backupError))
+                return new DownloadHistoryReport {
+                    State = DownloadHistoryState.Unavailable, CanReconcile = false,
+                    Message = ArchiveBudgetError + ". The archive and backup were preserved."
+                };
+            if (!TryValidateNativeArchiveBudget(entries.Concat(backupEntries.Where(entry => !entries.Contains(entry))), out string budgetError))
+                return new DownloadHistoryReport { State = DownloadHistoryState.Unavailable, CanReconcile = false, Message = budgetError };
 
             if (!primaryValid && backupValid && !KeepBackup) {
                 return new DownloadHistoryReport {
@@ -2110,6 +2120,12 @@ internal static class DownloadHistory {
         bool primaryValid = TryReadArchive(archive, primaryEntries, out string primaryError);
         HashSet<string> backupEntries = new(StringComparer.Ordinal);
         bool backupValid = TryReadArchive(archive + ".bak", backupEntries, out string backupError);
+        if (IsArchiveBudgetError(primaryError) || IsArchiveBudgetError(backupError)) {
+            error = ArchiveBudgetError + ". The archive and backup were preserved.";
+            return false;
+        }
+        if (!TryValidateNativeArchiveBudget(primaryEntries.Concat(backupEntries.Where(entry => !primaryEntries.Contains(entry))), out error))
+            return false;
         if (!primaryValid && backupValid && !backupMaintained) {
             error = "The previously bound primary Download History ledger is unavailable or invalid, and backup retention was disabled. The retained backup may be stale and cannot be treated as complete history for archive relocation.";
             return false;
@@ -2306,45 +2322,49 @@ internal static class DownloadHistory {
 
         analysis.ArchiveExists = File.Exists(archive);
         string backup = archive + ".bak";
-        if (analysis.ArchiveExists) {
-            if (TryReadArchive(archive, analysis.ArchiveEntries, out string archiveError)) {
-                analysis.ArchiveValid = true;
-                HashSet<string> backupEntries = new(StringComparer.Ordinal);
-                if (TryReadArchive(backup, backupEntries, out _)) {
-                    foreach (string entry in backupEntries) {
-                        if (analysis.ArchiveEntries.Add(entry)) analysis.ArchiveNeedsRewrite = true;
-                    }
-                }
+        bool primaryValid = TryReadArchive(archive, analysis.ArchiveEntries, out string archiveError);
+        HashSet<string> backupEntries = new(StringComparer.Ordinal);
+        bool backupValid = TryReadArchive(backup, backupEntries, out string backupError);
+        if (IsArchiveBudgetError(archiveError) || IsArchiveBudgetError(backupError)) {
+            report.State = DownloadHistoryState.Unavailable;
+            report.CanReconcile = false;
+            report.Message = ArchiveBudgetError + ". The archive and backup were preserved.";
+            return analysis;
+        }
+        if (analysis.ArchiveExists && !primaryValid && !backupValid) {
+            report.State = DownloadHistoryState.Invalid;
+            report.CanReconcile = false;
+            report.Message = "The selected Download History archive file already exists but is not a valid native archive and has no valid backup. Refusing to overwrite the existing file automatically; reset or remove the saved archive explicitly before rebuilding." +
+                (archiveError.IsNullEmptyWhitespace() ? string.Empty : " " + archiveError);
+            return analysis;
+        }
+        analysis.ArchiveValid = primaryValid;
+        analysis.ArchiveWasInvalid = analysis.ArchiveExists && !primaryValid;
+        analysis.UsedBackup = !primaryValid && backupValid;
+        analysis.ArchiveNeedsRewrite = analysis.UsedBackup;
+        try {
+            ValidateNativeArchiveBudget(analysis.ArchiveEntries.Concat(backupEntries.Where(entry => !analysis.ArchiveEntries.Contains(entry))));
+            foreach (string entry in backupEntries) {
+                if (analysis.ArchiveEntries.Add(entry)) analysis.ArchiveNeedsRewrite = true;
             }
-            else {
-                analysis.ArchiveWasInvalid = true;
-                analysis.ArchiveEntries.Clear();
-                if (TryReadArchive(backup, analysis.ArchiveEntries, out _)) {
-                    analysis.UsedBackup = true;
-                    analysis.ArchiveNeedsRewrite = true;
-                }
-                else {
-                    report.State = DownloadHistoryState.Invalid;
-                    report.CanReconcile = false;
-                    report.Message = "The selected Download History archive file already exists but is not a valid native archive and has no valid backup. Refusing to overwrite the existing file automatically; reset or remove the saved archive explicitly before rebuilding." +
-                        (archiveError.IsNullEmptyWhitespace() ? string.Empty : " " + archiveError);
-                    return analysis;
-                }
+            string[] floor = GetPreparedArchiveFloor(archive);
+            ValidateNativeArchiveBudget(analysis.ArchiveEntries.Concat(floor.Where(entry => !analysis.ArchiveEntries.Contains(entry))));
+            foreach (string entry in floor) {
+                if (analysis.ArchiveEntries.Add(entry)) analysis.ArchiveNeedsRewrite = true;
             }
         }
-        else if (TryReadArchive(backup, analysis.ArchiveEntries, out _)) {
-            analysis.UsedBackup = true;
-            analysis.ArchiveNeedsRewrite = true;
-        }
-
-        foreach (string entry in GetPreparedArchiveFloor(archive)) {
-            if (analysis.ArchiveEntries.Add(entry)) analysis.ArchiveNeedsRewrite = true;
+        catch (InvalidDataException ex) {
+            report.State = DownloadHistoryState.Unavailable;
+            report.CanReconcile = false;
+            report.Message = ex.Message;
+            return analysis;
         }
 
         analysis.RecoverMissingEntries = recoverMissingEntries || !analysis.ArchiveExists || analysis.ArchiveWasInvalid || analysis.UsedBackup;
 
         FileNameIdentityMatcher filenameMatcher = new(analysis.ArchiveEntries);
         List<string> deferredDerivativeMedia = [];
+        NativeArchiveBudget recoveryBudget = ValidateNativeArchiveBudget(analysis.ArchiveEntries);
         try {
             foreach (string scanRoot in scanRoots) {
                 foreach (string media in EnumerateCompletedMedia(scanRoot)) {
@@ -2410,7 +2430,8 @@ internal static class DownloadHistory {
                     else report.FilenameRecovered++;
 
                     report.IdentifiedMedia++;
-                    analysis.RecoveredEntries.Add(entry);
+                    if (analysis.RecoveredEntries.Add(entry) && !analysis.ArchiveEntries.Contains(entry))
+                        recoveryBudget.Consume(entry);
                 }
             }
 
@@ -2426,7 +2447,8 @@ internal static class DownloadHistory {
 
                     report.FilenameRecovered++;
                     report.IdentifiedMedia++;
-                    analysis.RecoveredEntries.Add(entry);
+                    if (analysis.RecoveredEntries.Add(entry) && !analysis.ArchiveEntries.Contains(entry))
+                        recoveryBudget.Consume(entry);
                 }
             }
         }
@@ -3168,10 +3190,18 @@ internal static class DownloadHistory {
     }
 
     private static string ComputeArchiveDigest(IEnumerable<string> entries) {
-        string normalized = string.Join("\n", entries.OrderBy(entry => entry, StringComparer.Ordinal));
+        ValidateNativeArchiveBudget(entries);
         using SHA256 sha = SHA256.Create();
-        byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(normalized));
-        return string.Concat(digest.Select(value => value.ToString("x2")));
+        byte[] newline = { 10 };
+        bool first = true;
+        foreach (string entry in entries.OrderBy(entry => entry, StringComparer.Ordinal)) {
+            if (!first) sha.TransformBlock(newline, 0, newline.Length, newline, 0);
+            byte[] data = Encoding.UTF8.GetBytes(entry);
+            sha.TransformBlock(data, 0, data.Length, data, 0);
+            first = false;
+        }
+        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+        return string.Concat(sha.Hash!.Select(value => value.ToString("x2")));
     }
 
     private static bool CanWriteArchiveLocation(string archive, out string error) {
@@ -3209,10 +3239,37 @@ internal static class DownloadHistory {
     }
 
     private const int MaximumNativeArchiveLineCharacters = 8192;
+    internal const int MaximumNativeArchiveEntries = 250_000;
+    internal const int MaximumNativeArchiveBytes = 16 * 1024 * 1024;
+    private const string ArchiveBudgetError = "Native Download History archive exceeds the aggregate resource limit";
 
-    // StreamReader.ReadLine() materializes an entire adversarial line before any
-    // validation. Consume only a bounded number of characters, preserving streaming
-    // support for an arbitrary number of normal archive identities.
+    private sealed class NativeArchiveBudget {
+        private static readonly UTF8Encoding Encoding = new(false, true);
+        private int count;
+        private long bytes;
+        internal void Consume(string entry) {
+            if (++count > MaximumNativeArchiveEntries ||
+                (bytes += Encoding.GetByteCount(entry) + 2L) > MaximumNativeArchiveBytes)
+                throw new InvalidDataException(ArchiveBudgetError + " (250,000 records or 16 MiB).");
+        }
+    }
+
+    private static NativeArchiveBudget ValidateNativeArchiveBudget(IEnumerable<string> entries) {
+        NativeArchiveBudget budget = new();
+        foreach (string entry in entries) budget.Consume(entry);
+        return budget;
+    }
+
+    private static bool TryValidateNativeArchiveBudget(IEnumerable<string> entries, out string error) {
+        try { ValidateNativeArchiveBudget(entries); error = string.Empty; return true; }
+        catch (InvalidDataException ex) { error = ex.Message; return false; }
+    }
+
+    private static bool IsArchiveBudgetError(string error) =>
+        error.StartsWith(ArchiveBudgetError, StringComparison.Ordinal);
+
+    // Consume at most one bounded line before validation; the reader also
+    // limits the complete source and aggregate identities before publishing.
     private static string? ReadBoundedArchiveLine(StreamReader reader) {
         StringBuilder bounded = new(128);
         while (true) {
@@ -3262,12 +3319,16 @@ internal static class DownloadHistory {
         if (!File.Exists(path)) return false;
         HashSet<string> parsed = new(StringComparer.Ordinal);
         try {
-            using StreamReader reader = new(path, new UTF8Encoding(false, true), false);
+            using FileStream input = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length > MaximumNativeArchiveBytes)
+                throw new InvalidDataException(ArchiveBudgetError + " (16 MiB input).");
+            using StreamReader reader = new(input, new UTF8Encoding(false, true), false);
             bool firstLine = true;
             int lineNumber = 0;
             string? line;
             while ((line = ReadBoundedArchiveLine(reader)) is not null) {
-                lineNumber++;
+                if (++lineNumber > MaximumNativeArchiveEntries)
+                    throw new InvalidDataException(ArchiveBudgetError + " (250,000 physical records).");
                 if (firstLine && line.Length > 0 && line[0] == '\uFEFF') {
                     error = "Download History archives must be plain UTF-8 without a byte-order mark.";
                     return false;
@@ -3281,7 +3342,8 @@ internal static class DownloadHistory {
                 }
                 parsed.Add(entry);
             }
-            foreach (string entry in parsed) entries.Add(entry);
+            ValidateNativeArchiveBudget(entries.Concat(parsed.Where(entry => !entries.Contains(entry))));
+            entries.UnionWith(parsed);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DecoderFallbackException or InvalidDataException) {
@@ -3293,11 +3355,13 @@ internal static class DownloadHistory {
     private static FileStream CreateUniqueSiblingTempFile(string destination, out string temp) {
         temp = string.Empty;
         for (int attempt = 0; attempt < 16; attempt++) {
-            temp = destination + ".youtube-dl-gui-" + Guid.NewGuid().ToString("N") + ".tmp";
+            string candidate = destination + ".youtube-dl-gui-" + Guid.NewGuid().ToString("N") + ".tmp";
             try {
-                return new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                FileStream stream = new(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                temp = candidate;
+                return stream;
             }
-            catch (IOException) when (File.Exists(temp)) { }
+            catch (IOException) when (File.Exists(candidate)) { }
         }
         throw new IOException("Could not allocate a unique temporary file beside the Download History archive.");
     }
@@ -3328,18 +3392,16 @@ internal static class DownloadHistory {
         AssertArchiveStateNotReparse(path);
         AssertArchiveStateNotHardLinked(path);
         foreach (string entry in entries) {
-            if (!IsValidArchiveEntry(entry)) throw new InvalidDataException("Refusing to write invalid Download History archive entry: " + entry);
+            if (!IsValidArchiveEntry(entry)) throw new InvalidDataException("Refusing to write an invalid Download History archive entry.");
         }
-
-        string content = string.Join(Environment.NewLine, entries.OrderBy(x => x, StringComparer.Ordinal));
-        if (content.Length > 0) content += Environment.NewLine;
-        string temp;
-        using (FileStream stream = CreateUniqueSiblingTempFile(path, out temp))
-        using (StreamWriter writer = new(stream, new UTF8Encoding(false))) {
-            writer.Write(content);
-        }
-
+        ValidateNativeArchiveBudget(entries);
+        string temp = string.Empty;
         try {
+            using (FileStream stream = CreateUniqueSiblingTempFile(path, out temp)) {
+                using (StreamWriter writer = new(stream, new UTF8Encoding(false, true), 4096, true))
+                    foreach (string entry in entries.OrderBy(x => x, StringComparer.Ordinal)) writer.WriteLine(entry);
+                stream.Flush(true);
+            }
             AssertArchiveStateNotReparse(path);
             AssertArchiveStateNotHardLinked(path);
             if (File.Exists(path)) File.Replace(temp, path, null, true);
@@ -3359,13 +3421,22 @@ internal static class DownloadHistory {
         }
 
         string backup = archive + ".bak";
-        string temp;
-        using (FileStream output = CreateUniqueSiblingTempFile(backup, out temp))
-        using (FileStream input = new(archive, FileMode.Open, FileAccess.Read, FileShare.Read)) {
-            input.CopyTo(output);
-        }
-
+        string temp = string.Empty;
         try {
+            using (FileStream input = new(archive, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (FileStream output = CreateUniqueSiblingTempFile(backup, out temp)) {
+                if (input.Length > MaximumNativeArchiveBytes)
+                    throw new InvalidDataException(ArchiveBudgetError + " (16 MiB backup input).");
+                byte[] buffer = new byte[8192];
+                long remaining = MaximumNativeArchiveBytes;
+                int read;
+                while ((read = input.Read(buffer, 0, buffer.Length)) != 0) {
+                    if (read > remaining) throw new InvalidDataException(ArchiveBudgetError + " (16 MiB backup input).");
+                    output.Write(buffer, 0, read);
+                    remaining -= read;
+                }
+                output.Flush(true);
+            }
             AssertArchiveStateNotReparse(archive);
             AssertArchiveStateNotHardLinked(archive);
             if (File.Exists(backup)) File.Replace(temp, backup, null, true);

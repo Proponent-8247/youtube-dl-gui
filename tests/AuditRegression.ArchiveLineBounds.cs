@@ -56,8 +56,7 @@ internal static partial class AuditRegression {
                 Equal(false, Call(history, null, "TryReadArchive", rejected));
                 Require(((string)rejected[2]).Contains("exceeds"), "Overlong line was not rejected");
             }
-            // A large normal archive is supported: the bound is per identity,
-            // not an arbitrary total-file or entry-count cap.
+            // Preserve ordinary large libraries below both aggregate bounds.
             using (StreamWriter writer = new StreamWriter(path, false, new UTF8Encoding(false)))
                 for (int i = 0; i < 100000; i++) writer.WriteLine("youtube entry" + i.ToString("D6"));
             HashSet<string> many = new HashSet<string>(StringComparer.Ordinal);
@@ -80,6 +79,54 @@ internal static partial class AuditRegression {
             Require(unchanged.Contains("sentinel"), "Invalid UTF-8 partially committed parsed identities");
         }
         finally { try { File.Delete(path); } catch { } }
+    }
+
+    private static void NativeArchiveAggregateBoundsPreserveExistingLedgers() {
+        Type history = T("youtube_dl_gui.DownloadHistory");
+        int maxEntries = (int)history.GetField("MaximumNativeArchiveEntries", All).GetRawConstantValue();
+        int maxBytes = (int)history.GetField("MaximumNativeArchiveBytes", All).GetRawConstantValue();
+        string path = Path.Combine(Environment.CurrentDirectory, "aggregate-" + Guid.NewGuid().ToString("N") + ".txt");
+        try {
+            var untouched = new HashSet<string>(StringComparer.Ordinal) { "youtube sentinel" };
+            using (FileStream file = File.Create(path)) file.SetLength(maxBytes + 1L);
+            object[] oversized = { path, untouched, null };
+            Equal(false, Call(history, null, "TryReadArchive", oversized));
+            Require(((string)oversized[2]).Contains("aggregate"), "Missing aggregate byte limit");
+            Equal(1, untouched.Count);
+            using (StreamWriter writer = new StreamWriter(path, false, new UTF8Encoding(false)))
+                for (int i = 0; i <= maxEntries; i++) writer.WriteLine("youtube item" + i);
+            object[] tooMany = { path, untouched, null };
+            Equal(false, Call(history, null, "TryReadArchive", tooMany));
+            Require(((string)tooMany[2]).Contains("aggregate"), "Missing aggregate record limit");
+            Equal(1, untouched.Count);
+            int half = maxEntries / 2;
+            using (StreamWriter writer = new StreamWriter(path, false, new UTF8Encoding(false)))
+                for (int i = 0; i < half; i++) writer.WriteLine("youtube item" + i);
+            for (int i = 0; i <= half; i++) untouched.Add("youtube other" + i);
+            int originalCount = untouched.Count;
+            object[] merged = { path, untouched, null };
+            Equal(false, Call(history, null, "TryReadArchive", merged));
+            Require(((string)merged[2]).Contains("aggregate"), "Merged archive bypassed resource limit");
+            Equal(originalCount, untouched.Count);
+            Require(!untouched.Contains("youtube item0"), "Rejected archive partially published entries");
+            foreach (bool backup in new[] { false, true }) {
+                using (DownloadHistoryFixture fixture = new DownloadHistoryFixture(true)) {
+                    DownloadHistoryEnable(fixture, string.Empty);
+                    File.WriteAllText(fixture.Archive, "youtube safe\n", new UTF8Encoding(false));
+                    Call(history, null, "RefreshBackupAfterRun");
+                    string rejected = fixture.Archive + (backup ? ".bak" : "");
+                    using (FileStream file = File.Open(rejected, FileMode.Open)) file.SetLength(maxBytes + 1L);
+                    string other = fixture.Archive + (backup ? "" : ".bak");
+                    byte[] before = File.ReadAllBytes(other);
+                    object report = Call(history, null, "ValidateArchiveForProtectedExecution");
+                    Equal(false, Get(report, "CanReconcile"));
+                    Require(((string)Get(report, "Message")).Contains("aggregate"), "Protected execution accepted an over-budget ledger");
+                    Equal(maxBytes + 1L, new FileInfo(rejected).Length);
+                    Require(System.Linq.Enumerable.SequenceEqual(before, File.ReadAllBytes(other)), "Other ledger was rewritten after budget failure");
+                }
+            }
+        }
+        finally { File.Delete(path); }
     }
 
     private static void NativeArchiveOversizedPrimaryOrBackupBlocksPreparedExecution() {

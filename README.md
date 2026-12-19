@@ -45,6 +45,8 @@ A simplified illustrative ordering is:
 
 Protected Download History may refuse conflicting or unsafe custom options instead of silently allowing them to override output, archive, or execution controls. Specialized mostly-custom/archive flows can use a different internal order. Converter/FFmpeg arguments are a separate contract, for example:
 
+Native Download History archives must contain at most 250,000 physical records and 16 MiB of UTF-8 input, with at most 8,192 characters per record. Combined unique identities from the primary archive, backup and session/recovery ledger must fit the same record and serialized-byte budget. These limits protect 32-bit as well as 64-bit processes. Over-budget histories are refused without truncation or automatic replacement from a smaller backup; preserve the files before reorganizing the library. Larger libraries require a future bounded disk-backed history implementation.
+
 `ffmpeg.exe -i "C:\Users\User\Downloads\VideoToConvert.ext" <conversion options> "C:\Users\User\Downloads\FileOutput.ext"`
 
 For ordinary downloads, custom options are added to the generated command, not given unconditional precedence over the application's protected settings.

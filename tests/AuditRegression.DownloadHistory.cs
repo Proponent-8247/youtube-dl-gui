@@ -19,7 +19,9 @@ internal static partial class AuditRegression {
         private readonly string oldKnownFileNameSchemas;
         public readonly string Root;
 
-        public DownloadHistoryFixture(bool createRoot) {
+        private bool disposed;
+
+        public DownloadHistoryFixture(bool createRoot, Action afterFirstMutation = null) {
             downloads = T("youtube_dl_gui.Downloads");
             history = T("youtube_dl_gui.DownloadHistory");
             snapshot = Call(history, null, "CaptureSettings");
@@ -29,23 +31,33 @@ internal static partial class AuditRegression {
             oldKnownFileNameSchemas = (string)history.GetField("fKnownFileNameSchemas", All).GetValue(null);
 
             Root = Path.Combine(Environment.CurrentDirectory, "download-history-" + Guid.NewGuid().ToString("N"));
-            if (createRoot) Directory.CreateDirectory(Root);
-            Set(downloads, null, "downloadPath", Root);
-            Set(downloads, null, "fileNameSchema", "%(title)s-%(id)s.%(ext)s");
-            Set(downloads, null, "YtdlType", 0); // yt-dlp
-
-            history.GetField("fSettingsCommitPending", All).SetValue(null, false);
-            history.GetField("fEnabled", All).SetValue(null, false);
-            history.GetField("fArchivePath", All).SetValue(null, string.Empty);
-            history.GetField("fKeepBackup", All).SetValue(null, true);
-            history.GetField("fFailIfUnavailable", All).SetValue(null, true);
-            history.GetField("fEverEnabled", All).SetValue(null, false);
-            history.GetField("fNeedsReconciliation", All).SetValue(null, false);
-            history.GetField("fBoundLibraryRoot", All).SetValue(null, string.Empty);
-            history.GetField("fBoundArchivePath", All).SetValue(null, string.Empty);
-            history.GetField("fInventoryRoots", All).SetValue(null, string.Empty);
-            history.GetField("fKnownFileNameSchemas", All).SetValue(null, string.Empty);
-            history.GetField("PreparedKey", All).SetValue(null, null);
+            try {
+                if (createRoot) Directory.CreateDirectory(Root);
+                Set(downloads, null, "downloadPath", Root);
+                if (afterFirstMutation != null) afterFirstMutation();
+                Set(downloads, null, "fileNameSchema", "%(title)s-%(id)s.%(ext)s");
+                Set(downloads, null, "YtdlType", 0); // yt-dlp
+    
+                history.GetField("fSettingsCommitPending", All).SetValue(null, false);
+                history.GetField("fEnabled", All).SetValue(null, false);
+                history.GetField("fArchivePath", All).SetValue(null, string.Empty);
+                history.GetField("fKeepBackup", All).SetValue(null, true);
+                history.GetField("fFailIfUnavailable", All).SetValue(null, true);
+                history.GetField("fEverEnabled", All).SetValue(null, false);
+                history.GetField("fNeedsReconciliation", All).SetValue(null, false);
+                history.GetField("fBoundLibraryRoot", All).SetValue(null, string.Empty);
+                history.GetField("fBoundArchivePath", All).SetValue(null, string.Empty);
+                history.GetField("fInventoryRoots", All).SetValue(null, string.Empty);
+                history.GetField("fKnownFileNameSchemas", All).SetValue(null, string.Empty);
+                history.GetField("PreparedKey", All).SetValue(null, null);
+            }
+            catch (Exception setupError) {
+                try { Dispose(); }
+                catch (Exception restoreError) {
+                    throw new AggregateException("Fixture setup and rollback both failed.", setupError, restoreError);
+                }
+                throw;
+            }
         }
 
         public string Archive { get { return Path.Combine(Root, "yt-dlp-archive.txt"); } }
@@ -53,13 +65,53 @@ internal static partial class AuditRegression {
         public Type Downloads { get { return downloads; } }
 
         public void Dispose() {
-            try { Call(history, null, "RestoreSettings", snapshot); } catch { }
-            try { Set(downloads, null, "downloadPath", oldDownloadPath); } catch { }
-            try { Set(downloads, null, "fileNameSchema", oldFileNameSchema); } catch { }
-            try { Set(downloads, null, "YtdlType", oldYtdlType); } catch { }
-            try { history.GetField("fKnownFileNameSchemas", All).SetValue(null, oldKnownFileNameSchemas); } catch { }
-            try { if (Directory.Exists(Root)) Directory.Delete(Root, true); } catch { }
+            if (disposed) return;
+            disposed = true;
+            var failures = new List<Exception>();
+            Action<Action> restore = action => {
+                try { action(); } catch (Exception ex) { failures.Add(ex); }
+            };
+            restore(() => Call(history, null, "RestoreSettings", snapshot));
+            restore(() => Set(downloads, null, "downloadPath", oldDownloadPath));
+            restore(() => Set(downloads, null, "fileNameSchema", oldFileNameSchema));
+            restore(() => Set(downloads, null, "YtdlType", oldYtdlType));
+            restore(() => history.GetField("fKnownFileNameSchemas", All).SetValue(null, oldKnownFileNameSchemas));
+            restore(() => { if (Directory.Exists(Root)) Directory.Delete(Root, true); });
+            if (failures.Count != 0)
+                throw new AggregateException("Download History fixture restoration failed.", failures);
         }
+    }
+
+    private static void DownloadHistoryFixtureCleanupFailuresAreNotHidden() {
+        Type history = T("youtube_dl_gui.DownloadHistory"), downloads = T("youtube_dl_gui.Downloads");
+        object knownGood = Call(history, null, "CaptureSettings");
+        object priorRoot = downloads.GetProperty("downloadPath", All).GetValue(null, null);
+        string before = HistoryIniSnapshot();
+        string failedRoot = null;
+        Throws<IOException>(() => new DownloadHistoryFixture(true, () => {
+            failedRoot = (string)downloads.GetProperty("downloadPath", All).GetValue(null, null);
+            throw new IOException("Injected fixture setup failure");
+        }));
+        Require(failedRoot != null && !Directory.Exists(failedRoot), "Failed fixture setup leaked its root");
+        Equal(priorRoot, downloads.GetProperty("downloadPath", All).GetValue(null, null));
+        Equal(before, HistoryIniSnapshot());
+
+        try {
+            // RestoreSettings rejects pending snapshots. Force this failure to
+            // prove Dispose still restores the other settings and surfaces it.
+            history.GetField("fSettingsCommitPending", All).SetValue(null, true);
+            var fixture = new DownloadHistoryFixture(true);
+            Throws<AggregateException>(() => fixture.Dispose());
+            Require(!Directory.Exists(fixture.Root), "Restore failure prevented fixture cleanup");
+            Equal(priorRoot, downloads.GetProperty("downloadPath", All).GetValue(null, null));
+        }
+        finally { Call(history, null, "RestoreSettings", knownGood); }
+        Equal(before, HistoryIniSnapshot());
+        using (var next = new DownloadHistoryFixture(true)) {
+            Require(Directory.Exists(next.Root), "Subsequent fixture could not initialize");
+        }
+        Equal(priorRoot, downloads.GetProperty("downloadPath", All).GetValue(null, null));
+        Equal(before, HistoryIniSnapshot());
     }
 
     private static string DownloadHistoryStateName(object report) {
@@ -4745,6 +4797,7 @@ internal static partial class AuditRegression {
         Test("DOWNLOAD_HISTORY.LeaseSerializesWorkers", DownloadHistoryLeaseSerializesWorkers);
         Test("DOWNLOAD_HISTORY.FirstUseRaceAcquiresFileLockAfterDirectoryAppears", DownloadHistoryFirstUseRaceAcquiresFileLockAfterDirectoryAppears);
         Test("DOWNLOAD_HISTORY.LeaseWaitHonorsCancellation", DownloadHistoryLeaseWaitHonorsCancellation);
+        Test("HARNESS.DownloadHistoryFixtureCleanupFailuresAreNotHidden", DownloadHistoryFixtureCleanupFailuresAreNotHidden);
         Test("DOWNLOAD_HISTORY.CancellationIsRecheckedBeforeProcessStart", DownloadHistoryCancellationIsRecheckedBeforeProcessStart);
         Test("DOWNLOAD_HISTORY.ActualLaunchRefusesLateJunction", DownloadHistoryActualLaunchRefusesLateJunction);
         Test("DOWNLOAD_HISTORY.SettingsRejectIdRemovalWhileEnabled", DownloadHistorySettingsRejectIdRemovalWhileEnabled);

@@ -1,6 +1,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
+using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -151,265 +153,116 @@ internal static partial class AuditRegression {
         });
     }
 
-    private static object AuditRelease() {
-        object release = New("murrty.updater.GithubData");
-        Set(release.GetType(), release, "Version", New("murrty.updater.Version", (byte)3, (byte)3, (byte)0, (byte)2));
-        Set(release.GetType(), release, "ExecutableHash", new string('a', 64));
-        return release;
-    }
-
-    private static PropertyInfo ExpectedUpdaterProcessIdProperty() {
-        return T("youtube_dl_gui.Updater").GetProperty("ExpectedUpdaterProcessId", All);
-    }
-
-    private sealed class PassiveUpdater : NativeWindow, IDisposable {
-        internal bool Received;
-        internal PassiveUpdater() { CreateHandle(new CreateParams()); }
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x004A) {
-                Received = true;
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-        public void Dispose() { DestroyHandle(); }
-    }
-
-    private sealed class AcknowledgingUpdater : NativeWindow, IDisposable {
-        private readonly Form parent;
-        internal bool Received;
-        internal bool GateWasArmed;
-        internal AcknowledgingUpdater(Form parent) { this.parent = parent; CreateHandle(new CreateParams()); }
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x004A) {
-                Received = true;
-                GateWasArmed = (bool)Get(parent, "CanUpdate");
-                // Reproduce the real stub's synchronous nested acknowledgement and identify this exact requester window.
-                SendMessage(parent.Handle, 0x1002, Handle, IntPtr.Zero);
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-        public void Dispose() { DestroyHandle(); }
-    }
-
-    private sealed class HandleOnlyWindow : NativeWindow, IDisposable {
-        internal HandleOnlyWindow() { CreateHandle(new CreateParams()); }
-        public void Dispose() { DestroyHandle(); }
-    }
-
-    private sealed class SpoofingUpdater : NativeWindow, IDisposable {
-        private readonly Form parent;
-        private readonly Form main;
-        private readonly IntPtr spoofHandle;
-        internal bool Received;
-        internal bool GateWasArmed;
-        internal bool SpoofWasAccepted;
-        internal SpoofingUpdater(Form parent, Form main, IntPtr spoofHandle) {
-            this.parent = parent;
-            this.main = main;
-            this.spoofHandle = spoofHandle;
-            CreateHandle(new CreateParams());
-        }
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x004A) {
-                Received = true;
-                GateWasArmed = (bool)Get(parent, "CanUpdate");
-                SendMessage(parent.Handle, 0x1002, spoofHandle, IntPtr.Zero);
-                SpoofWasAccepted = main.IsDisposed;
-                SendMessage(parent.Handle, 0x1002, Handle, IntPtr.Zero);
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-        public void Dispose() { DestroyHandle(); }
-    }
-
-    private sealed class UpdaterReadySink : NativeWindow, IDisposable {
-        internal bool Received;
-        internal IntPtr RequesterWindow;
-        internal UpdaterReadySink() { CreateHandle(new CreateParams()); }
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x1002) {
-                Received = true;
-                RequesterWindow = message.WParam;
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-        public void Dispose() { DestroyHandle(); }
-    }
-
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
+    private static IntPtr SendLegacyUpdatePacket(IntPtr target, IntPtr spoofedParent, object packet) {
+        IntPtr data = IntPtr.Zero, header = IntPtr.Zero;
+        try {
+            int size = Marshal.SizeOf(packet);
+            data = Marshal.AllocHGlobal(size);
+            Marshal.StructureToPtr(packet, data, false);
+            object value = CopyHeader(1, size, data);
+            header = Marshal.AllocHGlobal(Marshal.SizeOf(value));
+            Marshal.StructureToPtr(value, header, false);
+            object[] args = { target, 0x004A, spoofedParent, header, (uint)2000, IntPtr.Zero };
+            Equal(true, Call(T("youtube_dl_gui_shared.CopyData"), null, "TrySendMessageReentrantWithResult", args));
+            return (IntPtr)args[5];
+        }
+        finally {
+            if (header != IntPtr.Zero) Marshal.FreeHGlobal(header);
+            if (data != IntPtr.Zero) {
+                Marshal.DestroyStructure(data, packet.GetType());
+                Marshal.FreeHGlobal(data);
+            }
+        }
+    }
+
     static partial void RunUpdaterHandshakeTests() {
-        Test("CURRENT_O007.UpdaterAcknowledgementIdentifiesRequesterWindow", () => {
-            Assembly updaterAssembly = LoadUpdaterAssembly();
-            Type formType = updaterAssembly.GetType("youtube_dl_gui_updater.frmUpdater", true);
-            Type handlesType = updaterAssembly.GetType("youtube_dl_gui_shared.ApplicationHandles", true);
-            object packet = UpdatePacket("custom.exe", new string('a', 64));
-            IntPtr packetPointer = IntPtr.Zero;
-            IntPtr headerPointer = IntPtr.Zero;
-            using (UpdaterReadySink sink = new UpdaterReadySink())
-            using (Form updater = (Form)Activator.CreateInstance(formType, true)) {
-                try {
-                    object handles = Activator.CreateInstance(
-                        handlesType, All, null, new object[] { sink.Handle, Process.GetCurrentProcess().Id },
-                        System.Globalization.CultureInfo.InvariantCulture);
-                    Field(updater, "ApplicationData", handles);
-
-                    int packetSize = Marshal.SizeOf(packet);
-                    packetPointer = Marshal.AllocHGlobal(packetSize);
-                    Marshal.StructureToPtr(packet, packetPointer, false);
-                    object header = CopyHeader(1, packetSize, packetPointer);
-                    headerPointer = Marshal.AllocHGlobal(Marshal.SizeOf(header));
-                    Marshal.StructureToPtr(header, headerPointer, false);
-
-                    SendMessage(updater.Handle, 0x004A, sink.Handle, headerPointer);
-                    Require(sink.Received, "The standalone updater did not acknowledge valid update data");
-                    Equal(updater.Handle, sink.RequesterWindow);
-                }
-                finally {
-                    if (headerPointer != IntPtr.Zero) Marshal.FreeHGlobal(headerPointer);
-                    if (packetPointer != IntPtr.Zero) {
-                        Marshal.DestroyStructure(packetPointer, packet.GetType());
-                        Marshal.FreeHGlobal(packetPointer);
-                    }
+        Test("SECURITY.UpdaterPipeAuthenticatesKernelReportedPeers", () => {
+            Type type = T("youtube_dl_gui_shared.LocalPipe");
+            string name = (string)Call(type, null, "NewUpdateName");
+            Equal(true, Call(type, null, "IsUpdateName", name));
+            Equal(false, Call(type, null, "IsUpdateName", @"\\remote\pipe\anything"));
+            Equal(false, Call(type, null, "IsUpdateName", "ytdl-updater-bogus"));
+            string pidFile = Path.Combine(Environment.CurrentDirectory, "updater-peer-" + Guid.NewGuid().ToString("N") + ".pid");
+            Process foreign = null;
+            try {
+                foreign = Process.Start(Fixture("hang", pidFile));
+                PumpUntil(() => File.Exists(pidFile), 5000, "Wrong-peer process did not start");
+                using (Process current = Process.GetCurrentProcess())
+                using (NamedPipeServerStream server = (NamedPipeServerStream)Call(type, null, "CreateServer", name))
+                using (NamedPipeClientStream client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous)) {
+                    Task connected = server.WaitForConnectionAsync();
+                    client.Connect(2000);
+                    Require(connected.Wait(2000), "Updater pipe did not connect");
+                    Equal(true, Call(type, null, "IsExpectedPeer", server, current, true));
+                    Equal(true, Call(type, null, "IsExpectedPeer", client, current, false));
+                    Equal(false, Call(type, null, "IsExpectedPeer", server, foreign, true));
+                    Equal(false, Call(type, null, "IsExpectedPeer", client, foreign, false));
                 }
             }
-        });
-
-        Test("CURRENT_O007.UnlaunchedUpdaterRequestIsRejected", () => {
-            Type updaterType = T("youtube_dl_gui.Updater");
-            object previousRelease = updaterType.GetProperty("LastChecked", All).GetValue(null, null);
-            PropertyInfo expectedPid = ExpectedUpdaterProcessIdProperty();
-            object previousExpectedPid = expectedPid == null ? null : expectedPid.GetValue(null, null);
-            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
-            using (PassiveUpdater fake = new PassiveUpdater()) {
-                try {
-                    if (expectedPid != null) expectedPid.SetValue(null, 0, null);
-                    Set(updaterType, null, "LastChecked", AuditRelease());
-                    SendMessage(handler.Handle, 0x1001, fake.Handle, IntPtr.Zero);
-                    Require(!fake.Received, "An updater request was accepted even though the application had not launched an updater");
-                    Require(!(bool)Get(handler, "CanUpdate"), "Rejected updater request left the acknowledgement gate armed");
-                }
-                finally {
-                    Set(updaterType, null, "LastChecked", previousRelease);
-                    if (expectedPid != null) expectedPid.SetValue(null, previousExpectedPid, null);
-                }
+            finally {
+                KillFixture(pidFile);
+                if (foreign != null) foreign.Dispose();
+                File.Delete(pidFile);
             }
         });
-
-        Test("CURRENT_O007.UnlaunchedRequestWithoutMetadataIsRejected", () => {
-            Type updaterType = T("youtube_dl_gui.Updater");
-            object previousRelease = updaterType.GetProperty("LastChecked", All).GetValue(null, null);
-            PropertyInfo expectedPid = ExpectedUpdaterProcessIdProperty();
-            object previousExpectedPid = expectedPid == null ? null : expectedPid.GetValue(null, null);
-            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
-            using (PassiveUpdater fake = new PassiveUpdater()) {
-                try {
-                    if (expectedPid != null) expectedPid.SetValue(null, 0, null);
-                    Set(updaterType, null, "LastChecked", null);
-                    SendMessage(handler.Handle, 0x1001, fake.Handle, IntPtr.Zero);
-                    Require(!fake.Received, "An unauthorized updater request was accepted without cached release metadata");
-                    Require(!(bool)Get(handler, "CanUpdate"), "Unauthorized metadata-free request left the acknowledgement gate armed");
-                }
-                finally {
-                    Set(updaterType, null, "LastChecked", previousRelease);
-                    if (expectedPid != null) expectedPid.SetValue(null, previousExpectedPid, null);
+        Test("SECURITY.UpdaterPipeFramesAreBoundedAndExact", () => {
+            Type type = T("youtube_dl_gui_shared.LocalPipe");
+            object packet = UpdatePacket("unicode-\u03bb.exe", new string('a', 64));
+            using (MemoryStream stream = new MemoryStream()) {
+                ((Task)Call(type, null, "WriteUpdateAsync", stream, packet, CancellationToken.None)).GetAwaiter().GetResult();
+                stream.Position = 0;
+                Task read = (Task)Call(type, null, "ReadUpdateAsync", stream, CancellationToken.None);
+                read.GetAwaiter().GetResult();
+                object actual = Get(read, "Result");
+                Equal(Get(packet, "FileName"), Get(actual, "FileName"));
+                Equal(Get(packet, "NewVersion"), Get(actual, "NewVersion"));
+                Equal(Get(packet, "UpdateHash"), Get(actual, "UpdateHash"));
+                Equal(stream.Length, stream.Position);
+            }
+            foreach (int size in new[] { -1, 0, 68, 4097, int.MaxValue }) {
+                using (MemoryStream stream = new MemoryStream(BitConverter.GetBytes(size))) {
+                    Throws<InvalidDataException>(() => ((Task)Call(type, null, "ReadUpdateAsync", stream,
+                        CancellationToken.None)).GetAwaiter().GetResult());
+                    Equal(4L, stream.Position);
                 }
             }
+            using (MemoryStream stream = new MemoryStream(BitConverter.GetBytes(69)))
+                Throws<EndOfStreamException>(() => ((Task)Call(type, null, "ReadUpdateAsync", stream,
+                    CancellationToken.None)).GetAwaiter().GetResult());
         });
-
-        Test("CURRENT_O007.WrongProcessUpdaterRequestIsRejected", () => {
-            Type updaterType = T("youtube_dl_gui.Updater");
-            object previousRelease = updaterType.GetProperty("LastChecked", All).GetValue(null, null);
-            PropertyInfo expectedPid = ExpectedUpdaterProcessIdProperty();
-            object previousExpectedPid = expectedPid == null ? null : expectedPid.GetValue(null, null);
-            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
-            using (PassiveUpdater fake = new PassiveUpdater()) {
-                try {
-                    if (expectedPid != null) expectedPid.SetValue(null, int.MaxValue, null);
-                    Set(updaterType, null, "LastChecked", AuditRelease());
-                    SendMessage(handler.Handle, 0x1001, fake.Handle, IntPtr.Zero);
-                    Require(!fake.Received, "An updater request from a window owned by the wrong process was accepted");
-                    Require(!(bool)Get(handler, "CanUpdate"), "Wrong-process updater request left the acknowledgement gate armed");
-                }
-                finally {
-                    Set(updaterType, null, "LastChecked", previousRelease);
-                    if (expectedPid != null) expectedPid.SetValue(null, previousExpectedPid, null);
-                }
-            }
-        });
-
-        Test("CURRENT_O007.AcknowledgementIsBoundToRequesterWindow", () => {
-            Type updaterType = T("youtube_dl_gui.Updater");
-            object previousRelease = updaterType.GetProperty("LastChecked", All).GetValue(null, null);
-            object mainBefore = T("youtube_dl_gui.Program").GetProperty("MainForm", All).GetValue(null, null);
-            PropertyInfo expectedPid = ExpectedUpdaterProcessIdProperty();
-            object previousExpectedPid = expectedPid == null ? null : expectedPid.GetValue(null, null);
-            using (Form main = (Form)New("youtube_dl_gui.frmMain"))
-            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
-            using (HandleOnlyWindow spoof = new HandleOnlyWindow())
-            using (SpoofingUpdater updater = new SpoofingUpdater(handler, main, spoof.Handle)) {
-                try {
-                    if (expectedPid != null) expectedPid.SetValue(null, Process.GetCurrentProcess().Id, null);
-                    Set(T("youtube_dl_gui.Program"), null, "MainForm", main);
-                    Set(updaterType, null, "LastChecked", AuditRelease());
-                    SendMessage(handler.Handle, 0x1001, updater.Handle, IntPtr.Zero);
-                    Require(updater.Received && updater.GateWasArmed, "Updater response did not enter the synchronous acknowledgement window");
-                    Require(!updater.SpoofWasAccepted, "A different window could acknowledge another updater window's request");
-                    Require(main.IsDisposed, "The bound updater requester could not acknowledge its own request");
-                    Require(!(bool)Get(handler, "CanUpdate"), "Update acknowledgement gate remained armed");
-                }
-                finally {
-                    Set(T("youtube_dl_gui.Program"), null, "MainForm", mainBefore);
-                    Set(updaterType, null, "LastChecked", previousRelease);
-                    if (expectedPid != null) expectedPid.SetValue(null, previousExpectedPid, null);
-                }
-            }
-        });
-
-        Test("N008.UpdaterSynchronousAcknowledgementClosesMainForm", () => {
-            Type updaterType = T("youtube_dl_gui.Updater");
-            object previous = updaterType.GetProperty("LastChecked", All).GetValue(null, null);
-            object mainBefore = T("youtube_dl_gui.Program").GetProperty("MainForm", All).GetValue(null, null);
-            PropertyInfo expectedPid = ExpectedUpdaterProcessIdProperty();
-            object previousExpectedPid = expectedPid == null ? null : expectedPid.GetValue(null, null);
-            using (Form main = (Form)New("youtube_dl_gui.frmMain"))
-            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler"))
-            using (AcknowledgingUpdater updater = new AcknowledgingUpdater(handler)) {
-                try {
-                    if (expectedPid != null) expectedPid.SetValue(null, Process.GetCurrentProcess().Id, null);
-                    Set(T("youtube_dl_gui.Program"), null, "MainForm", main);
-                    Set(updaterType, null, "LastChecked", AuditRelease());
-                    SendMessage(handler.Handle, 0x1001, updater.Handle, IntPtr.Zero);
-                    Require(updater.Received && updater.GateWasArmed, "Updater acknowledgement arrived before the receiver was ready");
-                    Require(main.IsDisposed, "The update handshake did not close the main form");
-                    Require(!(bool)Get(handler, "CanUpdate"), "Update acknowledgement gate remained armed");
-                }
-                finally {
-                    Set(T("youtube_dl_gui.Program"), null, "MainForm", mainBefore);
-                    Set(updaterType, null, "LastChecked", previous);
-                    if (expectedPid != null) expectedPid.SetValue(null, previousExpectedPid, null);
-                }
-            }
-        });
-        Test("N008.UnsolicitedUpdaterAcknowledgementIsIgnored", () => {
+        Test("SECURITY.UpdaterWindowMessagesNeverAuthorizeShutdown", () => {
             object previous = T("youtube_dl_gui.Program").GetProperty("MainForm", All).GetValue(null, null);
             using (Form main = (Form)New("youtube_dl_gui.frmMain"))
             using (Form handler = (Form)New("youtube_dl_gui.MessageHandler")) {
                 try {
                     Set(T("youtube_dl_gui.Program"), null, "MainForm", main);
-                    SendMessage(handler.Handle, 0x1002, IntPtr.Zero, IntPtr.Zero);
-                    Require(!main.IsDisposed, "An unsolicited updater acknowledgement closed the main form");
+                    Equal(IntPtr.Zero, SendMessage(handler.Handle, 0x1001, main.Handle, IntPtr.Zero));
+                    Equal(IntPtr.Zero, SendMessage(handler.Handle, 0x1002, main.Handle, IntPtr.Zero));
+                    Require(!main.IsDisposed, "Forged window READY terminated the application");
+                    Require(!handler.IsDisposed, "Forged window request terminated the message handler");
                 }
                 finally { Set(T("youtube_dl_gui.Program"), null, "MainForm", previous); }
+            }
+        });
+        Test("SECURITY.UpdaterIgnoresValidLegacyPacketFromExpectedParentWindow", () => {
+            Assembly updater = LoadUpdaterAssembly();
+            Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
+            Type handlesType = updater.GetType("youtube_dl_gui_shared.ApplicationHandles", true);
+            using (Process current = Process.GetCurrentProcess())
+            using (Form parent = new Form())
+            using (Form form = (Form)Activator.CreateInstance(formType, true)) {
+                string name = (string)Call(T("youtube_dl_gui_shared.LocalPipe"), null, "NewUpdateName");
+                object handles = Activator.CreateInstance(handlesType, All, null,
+                    new object[] { name, current.Id }, System.Globalization.CultureInfo.InvariantCulture);
+                Field(form, "ApplicationData", handles);
+                Field(form, "ProgramProcess", current);
+                Equal(IntPtr.Zero, SendLegacyUpdatePacket(form.Handle, parent.Handle,
+                    UpdatePacket("valid.exe", new string('a', 64))));
+                Equal(false, Field(form, "UpdateDataAccepted"));
+                Equal(false, Field(form, "UpdateReadyAcknowledged"));
             }
         });
     }

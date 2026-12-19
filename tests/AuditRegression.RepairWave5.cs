@@ -155,27 +155,6 @@ internal static partial class AuditRegression {
         }
     }
 
-    private sealed class UpdaterRequestSink : NativeWindow, IDisposable {
-        internal bool Received { get; private set; }
-
-        internal UpdaterRequestSink() {
-            CreateHandle(new CreateParams());
-        }
-
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x1001) {
-                Received = true;
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-
-        public void Dispose() {
-            DestroyHandle();
-        }
-    }
-
     private static void UpdaterParentExitWaitHonorsCloseCancellation() {
         string pidFile = Path.Combine(Environment.CurrentDirectory, "updater-parent-wait-" + Guid.NewGuid().ToString("N") + ".pid");
         Assembly updater = LoadUpdaterAssembly();
@@ -184,8 +163,7 @@ internal static partial class AuditRegression {
         Type handlesType = updater.GetType("youtube_dl_gui_shared.ApplicationHandles", true);
         object previousToken = program.GetProperty("CancelToken", All).GetValue(null, null);
         int previousExitCode = (int)program.GetProperty("ExitCode", All).GetValue(null, null);
-        using (CancellationTokenSource cancellation = new CancellationTokenSource())
-        using (UpdaterRequestSink sink = new UpdaterRequestSink()) {
+        using (CancellationTokenSource cancellation = new CancellationTokenSource()) {
             Process child = null;
             Form form = null;
             Task wait = null;
@@ -198,13 +176,17 @@ internal static partial class AuditRegression {
 
                 form = (Form)Activator.CreateInstance(formType, true);
                 object handles = Activator.CreateInstance(
-                    handlesType, All, null, new object[] { sink.Handle, child.Id },
+                    handlesType, All, null, new object[] { string.Empty, child.Id },
                     System.Globalization.CultureInfo.InvariantCulture);
                 Field(form, "ApplicationData", handles);
                 Field(form, "ProgramProcess", child);
 
+                // The live authentication exchange is covered by V011. Exercise
+                // cancellation after it completes, while the parent is still alive.
+                Field(form, "UpdateDataAccepted", true);
+                Field(form, "UpdateReadyAcknowledged", true);
                 wait = (Task)Call(formType, form, "WaitForApplication");
-                Require(sink.Received, "Updater did not request update data before waiting for its parent");
+                Require(!wait.IsCompleted, "Authenticated parent-exit wait did not remain active");
                 Call(formType, form, "OnFormClosing", new FormClosingEventArgs(CloseReason.UserClosing, false));
                 Require(cancellation.IsCancellationRequested, "Closing the updater did not cancel its parent-exit wait");
                 PumpUntil(() => wait.IsCompleted, 2000, "Closing the updater did not release the parent-exit wait");
@@ -248,7 +230,7 @@ internal static partial class AuditRegression {
 
                 form = (Form)Activator.CreateInstance(formType, true);
                 object handles = Activator.CreateInstance(
-                    handlesType, All, null, new object[] { IntPtr.Zero, child.Id },
+                    handlesType, All, null, new object[] { string.Empty, child.Id },
                     System.Globalization.CultureInfo.InvariantCulture);
                 Field(form, "ApplicationData", handles);
                 Field(form, "ProgramProcess", child);
@@ -281,8 +263,7 @@ internal static partial class AuditRegression {
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
         Type handlesType = updater.GetType("youtube_dl_gui_shared.ApplicationHandles", true);
         object previousToken = program.GetProperty("CancelToken", All).GetValue(null, null);
-        using (CancellationTokenSource cancellation = new CancellationTokenSource())
-        using (UpdaterRequestSink sink = new UpdaterRequestSink()) {
+        using (CancellationTokenSource cancellation = new CancellationTokenSource()) {
             Process child = null;
             Form form = null;
             try {
@@ -293,7 +274,7 @@ internal static partial class AuditRegression {
 
                 form = (Form)Activator.CreateInstance(formType, true);
                 object handles = Activator.CreateInstance(
-                    handlesType, All, null, new object[] { sink.Handle, child.Id },
+                    handlesType, All, null, new object[] { string.Empty, child.Id },
                     System.Globalization.CultureInfo.InvariantCulture);
                 Field(form, "ApplicationData", handles);
                 Field(form, "ProgramProcess", child);
@@ -307,8 +288,7 @@ internal static partial class AuditRegression {
                 }
                 Require(correctlyRejected,
                     "Updater did not fail closed after the parent exited without authenticating IPC");
-                Require(!sink.Received,
-                    "Updater sent an update request to the already terminated parent");
+                Equal(false, Field(form, "UpdateDataAccepted"));
             }
             finally {
                 if (form != null) form.Dispose();

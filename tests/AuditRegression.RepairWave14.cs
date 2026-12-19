@@ -7,20 +7,6 @@ using System.Threading;
 using System.Windows.Forms;
 
 internal static partial class AuditRegression {
-    private sealed class Wave14UpdaterSink : NativeWindow, IDisposable {
-        internal int ReadyCount;
-        internal Wave14UpdaterSink() { CreateHandle(new CreateParams()); }
-        protected override void WndProc(ref Message message) {
-            if (message.Msg == 0x1002) {
-                ReadyCount++;
-                message.Result = IntPtr.Zero;
-                return;
-            }
-            base.WndProc(ref message);
-        }
-        public void Dispose() { DestroyHandle(); }
-    }
-
     private static object Wave14UpdateData(Assembly updater, string fileName, string hash) {
         Type dataType = updater.GetType("youtube_dl_gui_updater.UpdateData", false);
         if (dataType == null) {
@@ -37,38 +23,15 @@ internal static partial class AuditRegression {
         return data;
     }
 
-    private static void SendWave14UpdatePacket(Form updater, IntPtr sender, object data) {
-        IntPtr dataPointer = IntPtr.Zero;
-        IntPtr headerPointer = IntPtr.Zero;
-        try {
-            int size = Marshal.SizeOf(data);
-            dataPointer = Marshal.AllocHGlobal(size);
-            Marshal.StructureToPtr(data, dataPointer, false);
-            object header = New("youtube_dl_gui_shared.CopyDataStruct");
-            Field(header, "dwData", new IntPtr(1));
-            Field(header, "cbData", size);
-            Field(header, "lpData", dataPointer);
-            headerPointer = Marshal.AllocHGlobal(Marshal.SizeOf(header));
-            Marshal.StructureToPtr(header, headerPointer, false);
-            SendMessage(updater.Handle, 0x004A, sender, headerPointer);
-        }
-        finally {
-            if (headerPointer != IntPtr.Zero) Marshal.FreeHGlobal(headerPointer);
-            if (dataPointer != IntPtr.Zero) {
-                Marshal.DestroyStructure(dataPointer, data.GetType());
-                Marshal.FreeHGlobal(dataPointer);
-            }
-        }
-    }
-
-    private static Form Wave14UpdaterForm(Assembly updater, Wave14UpdaterSink sink, int expectedProcessId) {
+    private static Form Wave14UpdaterForm(Assembly updater, int expectedProcessId, Process parent) {
         Type formType = updater.GetType("youtube_dl_gui_updater.frmUpdater", true);
         Type handlesType = updater.GetType("youtube_dl_gui_shared.ApplicationHandles", true);
         Form form = (Form)Activator.CreateInstance(formType, true);
-        object handles = Activator.CreateInstance(
-            handlesType, All, null, new object[] { sink.Handle, expectedProcessId },
-            System.Globalization.CultureInfo.InvariantCulture);
+        string name = (string)Call(T("youtube_dl_gui_shared.LocalPipe"), null, "NewUpdateName");
+        object handles = Activator.CreateInstance(handlesType, All, null,
+            new object[] { name, expectedProcessId }, System.Globalization.CultureInfo.InvariantCulture);
         Field(form, "ApplicationData", handles);
+        Field(form, "ProgramProcess", parent);
         return form;
     }
 
@@ -91,22 +54,20 @@ internal static partial class AuditRegression {
 
     private static void UpdaterUpdateDataIsOneShotAndTargetIsFrozen() {
         Assembly updater = LoadUpdaterAssembly();
-        using (Wave14UpdaterSink sink = new Wave14UpdaterSink())
-        using (Form form = Wave14UpdaterForm(updater, sink, Process.GetCurrentProcess().Id)) {
+        using (Process parent = Process.GetCurrentProcess())
+        using (Form form = Wave14UpdaterForm(updater, parent.Id, parent)) {
             string firstHash = new string('a', 64);
             string secondHash = new string('b', 64);
-            SendWave14UpdatePacket(form, sink.Handle, Wave14UpdateData(updater, "custom.exe", firstHash));
-            Equal(1, sink.ReadyCount);
-
+            // Validate the data-freeze operation separately from transport;
+            // the real pipe and forged-message rejection are exercised in V011.
+            Equal(true, Call(form.GetType(), form, "TryAcceptUpdateData", Wave14UpdateData(updater, "custom.exe", firstHash)));
             object accepted = Field(form, "UpdateData");
             string frozenTarget = (string)Get(accepted, "FileName");
             string frozenHash = (string)Get(accepted, "UpdateHash");
             Equal(firstHash, frozenHash);
-            Require(Path.GetFullPath(frozenTarget) == Path.GetFullPath(Process.GetCurrentProcess().MainModule.FileName),
+            Require(Path.GetFullPath(frozenTarget) == Path.GetFullPath(parent.MainModule.FileName),
                 "Updater did not freeze replacement to the expected parent executable: " + frozenTarget);
-
-            SendWave14UpdatePacket(form, sink.Handle, Wave14UpdateData(updater, "other.exe", secondHash));
-            Equal(1, sink.ReadyCount);
+            Equal(false, Call(form.GetType(), form, "TryAcceptUpdateData", Wave14UpdateData(updater, "other.exe", secondHash)));
             accepted = Field(form, "UpdateData");
             Equal(frozenTarget, Get(accepted, "FileName"));
             Equal(frozenHash, Get(accepted, "UpdateHash"));
@@ -115,19 +76,18 @@ internal static partial class AuditRegression {
 
     private static void UpdaterRejectsPathLikeAndWrongProcessPackets() {
         Assembly updater = LoadUpdaterAssembly();
-        using (Wave14UpdaterSink sink = new Wave14UpdaterSink()) {
-            using (Form wrongProcess = Wave14UpdaterForm(updater, sink, int.MaxValue)) {
-                SendWave14UpdatePacket(wrongProcess, sink.Handle,
-                    Wave14UpdateData(updater, "custom.exe", new string('c', 64)));
-                Equal(0, sink.ReadyCount);
+        using (Process parent = Process.GetCurrentProcess()) {
+            using (Form wrongProcess = Wave14UpdaterForm(updater, int.MaxValue, parent)) {
+                Equal(false, Call(wrongProcess.GetType(), wrongProcess, "TryAcceptUpdateData",
+                    Wave14UpdateData(updater, "custom.exe", new string('c', 64))));
             }
-
-            using (Form pathLike = Wave14UpdaterForm(updater, sink, Process.GetCurrentProcess().Id)) {
-                foreach (string name in new[] { "..\\other.exe", "C:\\temp\\other.exe", "nested/other.exe" }) {
-                    SendWave14UpdatePacket(pathLike, sink.Handle,
-                        Wave14UpdateData(updater, name, new string('d', 64)));
-                }
-                Equal(0, sink.ReadyCount);
+            using (Form pathLike = Wave14UpdaterForm(updater, parent.Id, parent)) {
+                foreach (string name in new[] { "..\\other.exe", "C:\\temp\\other.exe", "nested/other.exe" })
+                    Equal(false, Call(pathLike.GetType(), pathLike, "TryAcceptUpdateData",
+                        Wave14UpdateData(updater, name, new string('d', 64))));
+                Equal(false, Call(pathLike.GetType(), pathLike, "TryAcceptUpdateData",
+                    Wave14UpdateData(updater, "valid.exe", "not-a-hash")));
+                Equal(false, Field(pathLike, "UpdateDataAccepted"));
             }
         }
     }

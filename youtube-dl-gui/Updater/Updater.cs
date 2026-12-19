@@ -443,6 +443,13 @@ internal static class Updater {
             using (CancellationTokenSource deadline = new(LocalPipe.UpdateTimeoutMilliseconds))
             using (CancellationTokenRegistration abort = deadline.Token.Register(() => pipe.Dispose())) {
 #if DEBUG
+                if (Program.AuditUpdaterIpcMode && Program.AuditUpdaterIpcScenario == "forged-window") {
+                    string? evidence = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_MAIN_RESULT");
+                    if (string.IsNullOrWhiteSpace(evidence)) throw new IOException("Audit evidence path unavailable.");
+                    Program.WriteAuditUpdaterIpcResult("pipe-accept-pending=1");
+                    while (!File.Exists(evidence + ".resume-ipc"))
+                        await Task.Delay(25, deadline.Token);
+                }
                 if (Program.AuditUpdaterIpcMode &&
                     int.TryParse(Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_DELAY_IDENTITY_MS"), out int delay) &&
                     delay is > 0 and <= 5000) {

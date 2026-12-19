@@ -297,7 +297,7 @@ internal static partial class AuditRegression {
             // The updater Process is attached with GetProcessById because production launches it.
             // Its clean exit is proven by WaitForExit plus the updater-owned replacement evidence;
             // Process.ExitCode is not portable for a Process object that this harness did not start.
-            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(main, "pipe-peer-verified", "main"));
             Equal("1", V011RequireValue(updater, "accepted", "updater"));
             Equal("1", V011RequireValue(updater, "ack-sent", "updater"));
             Equal("1", V011RequireValue(updater, "ack-transport", "updater"));
@@ -307,9 +307,8 @@ internal static partial class AuditRegression {
             Equal(state.PayloadHash, V011RequireValue(updater, "hash", "updater"));
             Equal(state.Main.Id.ToString(), V011RequireValue(updater, "app-pid", "updater"));
             Equal(state.Updater.Id.ToString(), V011RequireValue(updater, "updater-pid", "updater"));
-            Equal(V011RequireValue(main, "app-ptr-size", "main"), V011RequireValue(updater, "ptr-size", "updater"));
-            Equal(V011RequireValue(main, "app-update-size", "main"), V011RequireValue(updater, "update-size", "updater"));
-            Equal(V011RequireValue(main, "app-copydata-size", "main"), V011RequireValue(updater, "copydata-size", "updater"));
+            Equal("1", V011RequireValue(main, "pipe-protocol", "main"));
+            Equal("1", V011RequireValue(updater, "pipe-protocol", "updater"));
             Equal(state.PayloadHash, FileSha256(state.AppPath));
             Require(V011RequireValue(updater, "application-trust", "updater").Contains("publisher not authenticated"),
                 "Unsigned compatibility path was not explicitly classified");
@@ -367,7 +366,7 @@ internal static partial class AuditRegression {
             Require(!state.Main.HasExited, "Cancellation unexpectedly terminated the application under test");
             main = V011ReadResult(state.MainResult);
             updater = V011ReadResult(state.UpdaterResult);
-            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(main, "pipe-peer-verified", "main"));
             Equal("1", V011RequireValue(updater, "accepted", "updater"));
             Equal(state.OriginalHash, FileSha256(state.AppPath));
             Require(!File.Exists(state.AppPath + ".old"), "Cancellation left an application backup sidecar");
@@ -447,26 +446,55 @@ internal static partial class AuditRegression {
         finally { try { Directory.Delete(scratch, true); } catch { } }
     }
 
-    private static void UpdaterEarlyRequestRejectionIsRetriedUntilAuthenticated() {
-        // Keep the real parent message loop pumping while PID publication is delayed.
-        // The child can send a request before the parent knows its identity; it must
-        // retry until authenticated update data arrives, not wait forever on delivery.
+    private static void UpdaterEarlyConnectionWaitsForAuthenticatedHandshake() {
+        // Delay the parent's acceptance of an early connection. The one-use pipe
+        // must wait for the retained child process identity, rather than admitting
+        // data or authorizing shutdown based on connection/delivery alone.
         using (V011Scenario state = V011Start("success", true, false, 4000)) {
-            Dictionary<string, string> early = V011WaitFor(state.MainResult, "early-rejected", 10000);
-            Equal("1", early["early-rejected"]);
+            Dictionary<string, string> early = V011WaitFor(state.MainResult, "identity-delay-complete", 10000);
+            Equal("1", early["identity-delay-complete"]);
             Dictionary<string, string> updater = V011WaitForOutcome(state, "replacement", 20000,
                 "rollback", "cancelled");
-            Dictionary<string, string> main = V011WaitFor(state.MainResult, "malformed-sent", 10000);
+            Dictionary<string, string> main = V011WaitFor(state.MainResult, "pipe-peer-verified", 10000);
             Require(state.Main.WaitForExit(10000), "Parent did not complete after retried accepted handshake");
             Require(state.Updater.WaitForExit(10000), "Updater did not exit after retried accepted handshake");
             main = V011ReadResult(state.MainResult);
             updater = V011ReadResult(state.UpdaterResult);
-            Equal("1", V011RequireValue(main, "malformed-sent", "main"));
+            Equal("1", V011RequireValue(main, "pipe-peer-verified", "main"));
             Equal("1", V011RequireValue(updater, "accepted", "updater"));
             Equal("1", V011RequireValue(updater, "ack-sent", "updater"));
             Equal("1", V011RequireValue(updater, "ack-transport", "updater"));
             Equal("1", V011RequireValue(updater, "ack-accepted", "updater"));
             Equal(state.PayloadHash, FileSha256(state.AppPath));
+        }
+    }
+
+    private static void ActualUpdaterRejectsForgedWindowMessagesBeforeAuthenticatedPipe() {
+        using (V011Scenario state = V011Start("forged-window", true)) {
+            Dictionary<string, string> main = V011WaitFor(state.MainResult, "pipe-accept-pending", 10000);
+            Dictionary<string, string> updater = V011WaitFor(state.UpdaterResult, "updater-window", 10000);
+            IntPtr parentWindow = new IntPtr(long.Parse(V011RequireValue(main, "app-window", "main"),
+                System.Globalization.CultureInfo.InvariantCulture));
+            IntPtr childWindow = new IntPtr(long.Parse(V011RequireValue(updater, "updater-window", "updater"),
+                System.Globalization.CultureInfo.InvariantCulture));
+            // This harness is a third process. Supply the real parent's HWND
+            // and a valid-format packet while the genuine pipe is paused.
+            Equal(IntPtr.Zero, SendLegacyUpdatePacket(childWindow, parentWindow,
+                UpdatePacket("other.exe", new string('a', 64))));
+            object[] ready = { parentWindow, 0x1002, childWindow, IntPtr.Zero, (uint)2000, IntPtr.Zero };
+            Equal(true, Call(T("youtube_dl_gui_shared.CopyData"), null, "TrySendMessageReentrantWithResult", ready));
+            Equal(IntPtr.Zero, ready[5]);
+            Require(!V011ReadResult(state.UpdaterResult).ContainsKey("accepted"),
+                "Forged packet was accepted before the authenticated pipe exchange");
+            Require(!V011ReadResult(state.MainResult).ContainsKey("ack") && !state.Main.HasExited,
+                "Forged READY authorized parent shutdown");
+            File.WriteAllText(state.MainResult + ".resume-ipc", "continue");
+            V011WaitForOutcome(state, "replacement", 20000, "rollback", "cancelled");
+            Require(state.Main.WaitForExit(10000), "Authentic parent did not complete shutdown");
+            Require(state.Updater.WaitForExit(10000), "Authentic update did not finish");
+            Equal(state.PayloadHash, FileSha256(state.AppPath));
+            Equal("1", V011RequireValue(V011ReadResult(state.MainResult), "pipe-peer-verified", "main"));
+            Equal("1", V011RequireValue(V011ReadResult(state.UpdaterResult), "ack-accepted", "updater"));
         }
     }
 
@@ -693,6 +721,7 @@ internal static partial class AuditRegression {
         Test("V011.UpdaterRestartNeverDiscardsSoleRecoveryExecutable", UpdaterRestartNeverDiscardsSoleRecoveryExecutable);
         Test("V011.UpdaterScenarioFactoryDisposesAfterPartialStartup", UpdaterScenarioFactoryDisposesAfterPartialStartup);
         Test("V011.UpdaterScenarioFactoryDisposesPrelaunchServerOnFailure", UpdaterScenarioFactoryDisposesPrelaunchServerOnFailure);
-        Test("V011.UpdaterEarlyRequestRejectionIsRetriedUntilAuthenticated", UpdaterEarlyRequestRejectionIsRetriedUntilAuthenticated);
+        Test("V011.UpdaterEarlyConnectionWaitsForAuthenticatedHandshake", UpdaterEarlyConnectionWaitsForAuthenticatedHandshake);
+        Test("SECURITY.ActualUpdaterRejectsForgedWindowMessagesBeforeAuthenticatedPipe", ActualUpdaterRejectsForgedWindowMessagesBeforeAuthenticatedPipe);
     }
 }

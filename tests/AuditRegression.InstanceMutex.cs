@@ -48,8 +48,9 @@ internal static partial class AuditRegression {
 
         string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));
         string source = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Program.cs"));
-        Require(source.Contains("Instance = new(false, ProgramGUID)") &&
-            source.Contains("TryAcquireInstanceMutex(Instance)"),
-            "Release startup still double-acquires its named instance mutex");
+        string releaseStartup = source.Substring(source.IndexOf("Instance = new(false, SingleInstancePipe.Name)", StringComparison.Ordinal));
+        Require(releaseStartup.Contains("TryAcquireInstanceMutex(Instance)") &&
+            !releaseStartup.Contains("Instance = new(true,"),
+            "Release startup must create its scoped mutex without acquiring ownership, then acquire it exactly once");
     }
 }

@@ -32,7 +32,10 @@ public static class BatchHelper {
     // Check the opened file, not a separate FileInfo snapshot. FileShare.Read
     // excludes concurrent writers on Windows; the loop enforces the same byte
     // limit even if the source changes or reports an inaccurate length.
-    internal static string ReadBoundedImportText(string fileName, int maxBytes) {
+    internal static string ReadBoundedImportText(string fileName, int maxBytes) =>
+        ReadBoundedImportText(fileName, maxBytes, out _);
+
+    private static string ReadBoundedImportText(string fileName, int maxBytes, out string revision) {
         if (maxBytes < 1 || maxBytes > 8 * 1024 * 1024)
             throw new ArgumentOutOfRangeException(nameof(maxBytes));
         using FileStream input = new(fileName, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -49,20 +52,44 @@ public static class BatchHelper {
             bounded.Write(buffer, 0, read);
             remaining -= read;
         }
-        bounded.Position = 0;
-        // Match File.ReadAllText's default UTF-8 and BOM detection, including
-        // UTF-16 files. The input is already bounded before decoding.
-        using StreamReader reader = new(bounded, Encoding.UTF8, true);
-        return reader.ReadToEnd();
+        byte[] bytes = bounded.ToArray();
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            revision = Convert.ToBase64String(sha.ComputeHash(bytes));
+        // Detect the same BOMs as StreamReader, but reject malformed bytes
+        // instead of silently replacing them (including in UTF-16/32).
+        Encoding encoding = new UTF8Encoding(false, true);
+        int offset = 0;
+        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0 && bytes[3] == 0) {
+            encoding = new UTF32Encoding(false, false, true);
+            offset = 4;
+        }
+        else if (bytes.Length >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0xFE && bytes[3] == 0xFF) {
+            encoding = new UTF32Encoding(true, false, true);
+            offset = 4;
+        }
+        else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) offset = 3;
+        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) {
+            encoding = new UnicodeEncoding(false, false, true);
+            offset = 2;
+        }
+        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) {
+            encoding = new UnicodeEncoding(true, false, true);
+            offset = 2;
+        }
+        return encoding.GetString(bytes, offset, bytes.Length - offset);
     }
 
     internal static string[] ReadBoundedImportLines(string fileName, int maxBytes,
-            int maxLines, int maxLineCharacters) {
+            int maxLines, int maxLineCharacters) =>
+        ReadBoundedImportLines(fileName, maxBytes, maxLines, maxLineCharacters, out _);
+
+    private static string[] ReadBoundedImportLines(string fileName, int maxBytes,
+            int maxLines, int maxLineCharacters, out string revision) {
         if (maxLines < 1 || maxLines > 10000)
             throw new ArgumentOutOfRangeException(nameof(maxLines));
         if (maxLineCharacters < 1 || maxLineCharacters > 32768)
             throw new ArgumentOutOfRangeException(nameof(maxLineCharacters));
-        string text = ReadBoundedImportText(fileName, maxBytes);
+        string text = ReadBoundedImportText(fileName, maxBytes, out revision);
         List<string> lines = new();
         int start = 0;
         void AddLine(int end) {
@@ -106,17 +133,22 @@ public static class BatchHelper {
         }
     }
 
-    internal static bool TryReadSavedArgumentLines(string fileName, out string[] lines, out string error) {
+    internal static bool TryReadSavedArgumentLines(string fileName, out string[] lines, out string error) =>
+        TryReadSavedArgumentLines(fileName, out lines, out error, out _);
+
+    internal static bool TryReadSavedArgumentLines(string fileName, out string[] lines, out string error, out string revision) {
         lines = [];
         error = string.Empty;
+        revision = string.Empty;
         try {
             lines = ReadBoundedImportLines(fileName,
                 ReadImportLimit("ImportMaxBytes", DefaultImportMaxBytes, 4096, 8 * 1024 * 1024),
                 ReadImportLimit("ImportMaxLines", DefaultImportMaxLines, 1, 10000),
-                ReadImportLimit("ArgumentImportMaxCharacters", DefaultArgumentImportMaxCharacters, 256, 32768));
+                ReadImportLimit("ArgumentImportMaxCharacters", DefaultArgumentImportMaxCharacters, 256, 32768), out revision);
             return true;
         }
         catch (Exception ex) when (IsImportFailure(ex)) {
+            revision = string.Empty;
             error = "Could not import saved arguments: " + ex.Message;
             return false;
         }
@@ -131,7 +163,7 @@ public static class BatchHelper {
             || maxLines < 1 || maxLines > 10000
             || maxLineCharacters < 1 || maxLineCharacters > 32768)
             throw new ArgumentOutOfRangeException("Saved argument history limits");
-        UTF8Encoding encoding = new(false);
+        UTF8Encoding encoding = new(false, true);
         int remaining = maxBytes;
         int lines = 0;
         using StreamWriter writer = new(output, encoding, 1024, true);

@@ -131,6 +131,14 @@ internal static partial class AuditRegression {
                 display.Text = "1";
                 Call(picker.GetType(), picker, "UpdateControl");
                 Equal("05:06:07", display.Text);
+                Set(picker.GetType(), picker, "ShowMilliseconds", true);
+                Call(picker.GetType(), picker, "SetValue", 5, 6, 7, 123);
+                display.Text = "99:42:08";
+                Call(picker.GetType(), picker, "UpdateControl");
+                Equal("05:06:07.123", display.Text);
+                Equal(5, Get(picker, "Hours"));
+                Equal(6, Get(picker, "Minutes"));
+                Set(picker.GetType(), picker, "ShowMilliseconds", false);
 
                 object maximum = New("murrty.controls.Time", int.MaxValue, 0, 0, 0);
                 Set(picker.GetType(), picker, "Value", maximum);

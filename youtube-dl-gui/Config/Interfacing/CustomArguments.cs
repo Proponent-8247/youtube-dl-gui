@@ -24,15 +24,22 @@ internal static class CustomArguments {
 
     internal static string ArgsFilePath => System.IO.Path.Combine(Environment.CurrentDirectory, "args.txt");
 
-    internal static bool TryReadArgsFile(out string[] Arguments, out string Error) {
+    // Only the history actually loaded into this session may be replaced.
+    private static string? LoadedArgsRevision;
+
+    internal static bool TryReadArgsFile(out string[] Arguments, out string Error) =>
+        TryReadArgsFile(out Arguments, out Error, out _);
+
+    private static bool TryReadArgsFile(out string[] Arguments, out string Error, out string Revision) {
         Arguments = [];
         Error = string.Empty;
+        Revision = string.Empty;
         try {
             if (!System.IO.File.Exists(ArgsFilePath)) {
                 Error = $"args.txt does not exist: {ArgsFilePath}";
                 return false;
             }
-            return BatchHelper.TryReadSavedArgumentLines(ArgsFilePath, out Arguments, out Error);
+            return BatchHelper.TryReadSavedArgumentLines(ArgsFilePath, out Arguments, out Error, out Revision);
         }
         catch (Exception ex) when (ex is System.IO.IOException
                                 or UnauthorizedAccessException
@@ -48,6 +55,7 @@ internal static class CustomArguments {
         Error = string.Empty;
         string TempPath = ArgsFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool OwnsTemp = false;
+        string displaced = TempPath + ".preserved";
         try {
             using (System.IO.FileStream output = new(TempPath, System.IO.FileMode.CreateNew,
                     System.IO.FileAccess.Write, System.IO.FileShare.None)) {
@@ -55,12 +63,26 @@ internal static class CustomArguments {
                 BatchHelper.WriteBoundedSavedArgumentLines(output, Arguments);
                 output.Flush(true);
             }
-            if (System.IO.File.Exists(ArgsFilePath)) {
-                System.IO.File.Replace(TempPath, ArgsFilePath, null);
-            }
-            else {
+            if (!BatchHelper.TryReadSavedArgumentLines(TempPath, out _, out string stagedError, out string stagedRevision))
+                throw new System.IO.InvalidDataException(stagedError);
+            if (LoadedArgsRevision is null) {
+                // Never replace an existing file on the basis of an absent
+                // or unsuccessful startup read (including a changed save mode).
                 System.IO.File.Move(TempPath, ArgsFilePath);
             }
+            else {
+                if (!TryReadArgsFile(out _, out _, out string currentRevision) ||
+                    !string.Equals(LoadedArgsRevision, currentRevision, StringComparison.Ordinal))
+                    throw new System.IO.IOException("args.txt changed or could not be read. Restart after backing up or repairing it.");
+                // Preserve the displaced bytes even if another writer replaces
+                // the file between our revision check and the atomic replace.
+                System.IO.File.Replace(TempPath, ArgsFilePath, displaced);
+                if (!BatchHelper.TryReadSavedArgumentLines(displaced, out _, out _, out string displacedRevision) ||
+                    !string.Equals(LoadedArgsRevision, displacedRevision, StringComparison.Ordinal))
+                    throw new System.IO.IOException("args.txt changed during save. The displaced file was preserved at " + displaced);
+                System.IO.File.Delete(displaced);
+            }
+            LoadedArgsRevision = stagedRevision;
             return true;
         }
         catch (Exception ex) when (ex is System.IO.IOException or System.IO.InvalidDataException
@@ -68,7 +90,9 @@ internal static class CustomArguments {
                                 or System.Security.SecurityException
                                 or ArgumentException
                                 or NotSupportedException) {
-            Error = $"Could not write args.txt at '{ArgsFilePath}': {ex.Message}";
+            Error = $"Could not safely save args.txt at '{ArgsFilePath}': {ex.Message}";
+            if (System.IO.File.Exists(displaced))
+                Error += " The previous file was preserved at " + displaced;
             try { if (OwnsTemp && System.IO.File.Exists(TempPath)) System.IO.File.Delete(TempPath); } catch { }
             return false;
         }
@@ -180,9 +204,10 @@ internal static class CustomArguments {
         string[] YtdlArgs = [];
         switch (General.SaveCustomArgs) {
             case 1 when System.IO.File.Exists(ArgsFilePath):
-                if (!TryReadArgsFile(out YtdlArgs, out string Error)) {
+                if (!TryReadArgsFile(out YtdlArgs, out string Error, out string revision)) {
                     Log.Write(Error);
                 }
+                else LoadedArgsRevision = revision;
                 break;
             case 2 when !Saved.DownloadCustomArguments.IsNullEmptyWhitespace():
                 YtdlArgs = ReadHistory(Saved.DownloadCustomArguments);

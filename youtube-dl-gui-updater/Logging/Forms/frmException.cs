@@ -43,7 +43,7 @@ internal sealed partial class frmException : Form {
         }
 
         // Roll for UwU-ification.
-        RandomNumberGenerator RNG = new RNGCryptoServiceProvider();
+        using RandomNumberGenerator RNG = RandomNumberGenerator.Create();
         byte[] ByteData = new byte[sizeof(double)];
         RNG.GetBytes(ByteData);
         uint RandUint = BitConverter.ToUInt32(ByteData, 0);

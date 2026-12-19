@@ -261,6 +261,8 @@ internal static partial class AuditRegression {
     };
 
     private static int RunPresetHistoryChild(string assemblyPath, string mode) {
+        if (mode.StartsWith("preserve-", StringComparison.Ordinal))
+            return RunPresetPreservationChild(assemblyPath, mode);
         try {
             App = Assembly.LoadFrom(assemblyPath);
             Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
@@ -317,12 +319,76 @@ internal static partial class AuditRegression {
                 // process, now configured for file-backed presets.
                 Set(saved, null, "CustomArgumentsIndex", 1);
                 Set(T("youtube_dl_gui.General"), null, "SaveCustomArgs", 1);
-                object[] args = { new[] { PresetHistoryValues[0], "", PresetHistoryValues[0], PresetHistoryValues[1], PresetHistoryValues[2] }, null };
-                Equal(true, Call(custom, null, "TryWriteArgsFile", args));
+                File.WriteAllLines("args.txt", new[] { PresetHistoryValues[0], "", PresetHistoryValues[0], PresetHistoryValues[1], PresetHistoryValues[2] }, new UTF8Encoding(false));
             }
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 7; }
+    }
+
+    private static int RunPresetPreservationChild(string assemblyPath, string mode) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type custom = T("youtube_dl_gui.CustomArguments");
+            IList entries;
+            if (mode == "preserve-lock") {
+                using (FileStream locked = new FileStream("args.txt", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    entries = (IList)custom.GetProperty("YtdlArguments", All).GetValue(null, null);
+                Equal(0, entries.Count);
+            }
+            else entries = (IList)custom.GetProperty("YtdlArguments", All).GetValue(null, null);
+            if (mode == "preserve-external") File.WriteAllText("args.txt", "--external edit", new UTF8Encoding(false));
+            bool validEdit = mode == "preserve-valid";
+            bool reset = mode == "preserve-reset";
+            if (validEdit) Call(custom, null, "AddYtdlArgument", "--new", true);
+            if (reset) entries.Clear();
+            byte[] previous = File.ReadAllBytes("args.txt");
+            string warning = null;
+            using (Form form = (Form)New("youtube_dl_gui.frmMain")) {
+                Call(form.GetType(), form, "frmMain_Load", form, EventArgs.Empty);
+                var closing = new FormClosingEventArgs(CloseReason.UserClosing, false);
+                Call(form.GetType(), form, "SaveBeforeClosing", closing, (Action<string>)(message => warning = message));
+                Equal(false, closing.Cancel);
+            }
+            if (validEdit) {
+                Require(File.ReadAllLines("args.txt").SequenceEqual(new[] { "--old", "--new" }), "Valid preset edits were not saved");
+                Equal(null, warning);
+            }
+            else if (reset) {
+                Equal(0L, new FileInfo("args.txt").Length);
+                Equal(null, warning);
+            }
+            else {
+                Require(File.ReadAllBytes("args.txt").SequenceEqual(previous), "Shutdown overwrote an unread or externally edited args.txt");
+                Require(warning != null && warning.Contains("args.txt"), "Preset preservation was not reported");
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 9; }
+    }
+
+    private static void FailedOrChangedPresetFilesSurviveActualMainClose() {
+        foreach (string mode in new[] { "bytes", "lines", "length", "encoding", "lock", "external", "valid", "reset" }) {
+            string root = Path.Combine(Environment.CurrentDirectory, "preset-preserve-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try {
+                File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                    "[General]\r\nSaveCustomArgs=1\r\nDeleteUpdaterOnStartup=False\r\n[Batch]\r\nImportMaxBytes=4096\r\nImportMaxLines=3\r\nArgumentImportMaxCharacters=256\r\n[DownloadHistory]\r\nEnabled=False\r\nEverEnabled=False\r\n");
+                byte[] bytes = mode == "encoding" ? new byte[] { 0xC3, 0x28 } : Encoding.UTF8.GetBytes(
+                    mode == "bytes" ? new string('x', 4097) : mode == "lines" ? "a\nb\nc\nd" :
+                    mode == "length" ? new string('x', 257) : "--old");
+                File.WriteAllBytes(Path.Combine(root, "args.txt"), bytes);
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--preset-history-child " + Escape(App.Location) + " preserve-" + mode) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                })) {
+                    Require(WaitForHarnessChild(child, 15000), "Preset preservation child hung: " + mode);
+                    Equal(0, child.ExitCode);
+                }
+            }
+            finally { Directory.Delete(root, true); }
+        }
     }
 
     private static void PresetHistorySurvivesRestartAndTraySelection() {
@@ -944,6 +1010,7 @@ internal static partial class AuditRegression {
     private static void RunRepairWave8Tests() {
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
         Test("CONFIG.PresetHistorySurvivesRestartAndTraySelection", PresetHistorySurvivesRestartAndTraySelection);
+        Test("CONFIG.FailedOrChangedPresetFilesSurviveActualMainClose", FailedOrChangedPresetFilesSurviveActualMainClose);
         Test("CONFIG.PersistedVbrQualitySurvivesActualCliAndIpcDispatch", PersistedVbrQualitySurvivesActualCliAndIpcDispatch);
         Test("CONFIG.NativeProfileValuesSurviveFreshProcessAndAllTypes", NativeProfileValuesSurviveFreshProcessAndAllTypes);
         Test("SECURITY.CustomPresetPersistenceIsInformedAndSessionOnlyByDefault", CustomPresetPersistenceIsInformedAndSessionOnlyByDefault);

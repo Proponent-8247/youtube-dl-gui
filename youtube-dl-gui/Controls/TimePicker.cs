@@ -170,9 +170,6 @@ public sealed class TimePicker : UserControl {
             return;
         }
 
-        this.Hours = !int.TryParse(Parts[0], out int ParseHours) || ParseHours < 0 ? 0 : ParseHours >= 25 && DateBasedTime ? 24 : ParseHours;
-        this.Minutes = !int.TryParse(Parts[1], out int ParseMinutes) || ParseMinutes < 0 ? 0 : ParseMinutes >= 59 ? 59 : ParseMinutes;
-
         if (ShowMilliseconds) {
             string[] SecondParts = Parts[2].Split(".".ToCharArray());
             if (SecondParts.Length != 2) {
@@ -187,6 +184,9 @@ public sealed class TimePicker : UserControl {
             this.Seconds = !int.TryParse(Parts[2], out int ParseSeconds) || ParseSeconds < 0 ? 0: ParseSeconds >= 59 ? 59 : ParseSeconds;
             this.Milliseconds = 0;
         }
+
+        this.Hours = !int.TryParse(Parts[0], out int ParseHours) || ParseHours < 0 ? 0 : ParseHours >= 25 && DateBasedTime ? 24 : ParseHours;
+        this.Minutes = !int.TryParse(Parts[1], out int ParseMinutes) || ParseMinutes < 0 ? 0 : ParseMinutes >= 59 ? 59 : ParseMinutes;
 
         UpdateHourSeparator();
         UpdateDisplay();

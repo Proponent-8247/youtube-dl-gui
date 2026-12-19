@@ -39,6 +39,14 @@ public class ExtendedRichTextBox : RichTextBox {
         set => base.HideSelection = value;
     }
 
+    internal const int TransferOutputLimit = 1024 * 1024;
+    private const string TransferTruncationNotice =
+        "[VISIBLE LOG TRUNCATED: older transfer output omitted.]\r\n";
+
+    [DefaultValue(false)]
+    [Description("Retains only the most recent 1 Mi UTF-16 characters of appended transfer diagnostics.")]
+    public bool RetainRecentTransferOutput { get; set; }
+
     public ExtendedRichTextBox() {
         base.HideSelection = false;
         ScrollPos = new SCROLLINFO() {
@@ -80,19 +88,49 @@ public class ExtendedRichTextBox : RichTextBox {
         if (text.Length < 1)
             return;
 
-        GetScrollInfo(this.Handle, SBOrientation.SB_VERT, ref ScrollPos);
-        //Console.WriteLine($"nPage {ScrollPos.nPage} | nPos {ScrollPos.nPos} | nMax {ScrollPos.nMax} || (nPos + nPage {ScrollPos.nPos + ScrollPos.nPage}) (nMax - nPos {ScrollPos.nMax - ScrollPos.nPos})");
+        int length = TextLength;
+        string separator = newline ? Environment.NewLine : string.Empty;
+        if (RetainRecentTransferOutput &&
+            (long)length + text.Length + (length == 0 ? 0 : separator.Length) > TransferOutputLimit) {
+            // Rotate before appending so even one oversized provider line cannot inflate the control.
+            Text = BuildVisibleWindow(Text, text, TransferOutputLimit, separator, TransferTruncationNotice);
+            SelectionStart = TextLength;
+            SelectionLength = 0;
+            ScrollToCaret();
+            return;
+        }
 
+        GetScrollInfo(this.Handle, SBOrientation.SB_VERT, ref ScrollPos);
         SuspendPaint();
-        if (ScrollPos.ScrolledToBottom) {
-            base.AppendText(newline && Text.Length > 0 ? Environment.NewLine + text : text);
-            ResumePaint();
+        try {
+            base.AppendText(length > 0 ? separator + text : text);
+        }
+        finally { ResumePaint(); }
+        if (ScrollPos.ScrolledToBottom)
             NativeMethods.SendMessage(this.Handle, 0x115, 7, 0);
-        }
-        else {
-            base.AppendText(newline && Text.Length > 0 ? Environment.NewLine + text : text);
-            ResumePaint();
-        }
+    }
+
+    private static string TailWithinCharacters(string value, int limit) {
+        if (limit <= 0) return string.Empty;
+        if (value.Length <= limit) return value;
+        int start = value.Length - limit;
+        if (char.IsLowSurrogate(value[start]) && char.IsHighSurrogate(value[start - 1]))
+            start++;
+        return value.Substring(start);
+    }
+
+    internal static string BuildVisibleWindow(string existing, string incoming, int limit,
+        string separator, string notice) {
+        if ((long)existing.Length + incoming.Length + (existing.Length == 0 ? 0 : separator.Length) <= limit)
+            return existing.Length == 0 ? incoming : existing + separator + incoming;
+
+        int budget = limit - notice.Length;
+        if (incoming.Length >= budget)
+            return notice + TailWithinCharacters(incoming, budget);
+
+        int keep = Math.Min(limit / 2, budget - incoming.Length - separator.Length);
+        string recent = TailWithinCharacters(existing, keep);
+        return notice + recent + (recent.Length == 0 ? string.Empty : separator) + incoming;
     }
 
     public void ScrollToTop() {

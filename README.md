@@ -83,6 +83,8 @@ Provider authentication configuration and raw session diagnostics are written on
 
 ## Error reporting
 
+The quick downloader, extended downloader and converter display only the most recent 1,048,576 UTF-16 characters of transfer output. An explicit truncation notice appears when older visible output is discarded; the separate session-history export retains its own existing budget and retention rules.
+
 The main application writes only the latest eligible exception to `error.log` when error-file logging is enabled. Older timestamped `ex_*.log` files are not automatically deleted. Detailed-error dialogs can be disabled without changing the diagnostic content of eligible file logs. Suppression applies to nonfatal, nonretriable errors, including thread exceptions; retryable and terminating errors remain visible and are eligible for file logging. The standalone updater retains its separate logging contract.
 
 # Compatible sites

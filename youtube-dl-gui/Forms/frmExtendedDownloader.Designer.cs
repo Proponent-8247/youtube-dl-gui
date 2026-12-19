@@ -982,6 +982,7 @@
             | System.Windows.Forms.AnchorStyles.Right)));
             this.rtbVerbose.Location = new System.Drawing.Point(3, 3);
             this.rtbVerbose.Name = "rtbVerbose";
+            this.rtbVerbose.RetainRecentTransferOutput = true;
             this.rtbVerbose.ReadOnly = true;
             this.rtbVerbose.ScrollBars = System.Windows.Forms.RichTextBoxScrollBars.Vertical;
             this.rtbVerbose.Size = new System.Drawing.Size(436, 138);

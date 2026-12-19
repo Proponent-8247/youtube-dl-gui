@@ -69,6 +69,8 @@ internal static partial class AuditRegression {
             if (flood) {
                 TextBoxBase console = (TextBoxBase)Field(form, kind == "converter" ? "rtbConsoleOutput" : "rtbVerbose");
                 PumpUntil(() => console.Text.Contains("audit stress"), 5000, "No live output reached the transfer form");
+                Equal(true, Get(console, "RetainRecentTransferOutput"));
+                Require(console.TextLength <= 1024 * 1024, "Live transfer output exceeded retention limit");
             }
             if (rootExited) {
                 PumpUntil(() => File.Exists(pidFile + ".child.child"), 6000, "Grandchild fixture did not start");
@@ -218,6 +220,27 @@ internal static partial class AuditRegression {
                 Equal(visited, visitedLinkColor.GetValue(control, null));
             }
             finally { control.Dispose(); }
+        });
+        Test("RESOURCE.TransferConsoleRetainsNewestBoundedOutput", () => {
+            const int cap = 1024 * 1024;
+            using (RichTextBox console = (RichTextBox)New("murrty.controls.ExtendedRichTextBox")) {
+                Equal(false, Get(console, "RetainRecentTransferOutput"));
+                Set(console.GetType(), console, "RetainRecentTransferOutput", true);
+                Call(console.GetType(), console, "AppendLine", "oldest-marker");
+                for (int i = 0; i < 12; i++) {
+                    Call(console.GetType(), console, "AppendLine", new string('x', cap / 4) + "record-" + i);
+                    Require(console.TextLength <= cap, "Repeated output exceeded retention limit");
+                }
+                Require(console.Text.Contains("VISIBLE LOG TRUNCATED") &&
+                    console.Text.Contains("record-11") && !console.Text.Contains("oldest-marker"),
+                    "Rotation did not retain the newest output and explicit notice");
+                Call(console.GetType(), console, "AppendText", new string('z', cap * 2) + "final-marker", false);
+                Require(console.TextLength <= cap && console.Text.Contains("final-marker") &&
+                    console.Text.Contains("VISIBLE LOG TRUNCATED"), "Oversized line bypassed retention");
+                console.Clear();
+                Call(console.GetType(), console, "AppendLine", "new-session");
+                Equal("new-session", console.Text);
+            }
         });
         Test("PAR_03_005.ShowProcessingFormOnOwnerThread", ShowProcessingFormOnOwnerThread);
         Test("D006.QuickCloseCompletesAfterCleanup", () => CloseLiveTransfer("quick"));

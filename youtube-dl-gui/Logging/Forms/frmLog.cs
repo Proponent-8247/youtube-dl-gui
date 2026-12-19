@@ -168,34 +168,9 @@ internal partial class frmLog : Form, ILocalizedForm {
         value >= MinimumVisibleLogMaxCharacters && value <= MaximumVisibleLogMaxCharacters
             ? value : DefaultVisibleLogMaxCharacters;
 
-    private static string TailWithinCharacters(string value, int limit) {
-        if (limit <= 0) return string.Empty;
-        if (value.Length <= limit) return value;
-        int start = value.Length - limit;
-        // Avoid leaving half of a UTF-16 surrogate pair after a truncation.
-        if (char.IsLowSurrogate(value[start]) && char.IsHighSurrogate(value[start - 1]))
-            start++;
-        return value.Substring(start);
-    }
-
-    internal static string BuildVisibleLogWindow(string existing, string incoming, int maxCharacters) {
-        maxCharacters = ValidateVisibleLogLimit(maxCharacters);
-        string separator = Environment.NewLine;
-        if ((long)existing.Length + incoming.Length + (existing.Length == 0 ? 0 : separator.Length) <= maxCharacters)
-            return existing.Length == 0 ? incoming : existing + separator + incoming;
-
-        int budget = maxCharacters - VisibleLogTruncationNotice.Length;
-        // A single very large message must never cause a transient oversized
-        // RichTextBox append. Keep the most recent part of that message.
-        if (incoming.Length >= budget)
-            return VisibleLogTruncationNotice + TailWithinCharacters(incoming, budget);
-
-        // Rotate to a recent half-window, leaving headroom for subsequent lines.
-        int keep = Math.Min(maxCharacters / 2, budget - incoming.Length - separator.Length);
-        string recent = TailWithinCharacters(existing, keep);
-        return VisibleLogTruncationNotice + recent +
-            (recent.Length == 0 ? string.Empty : separator) + incoming;
-    }
+    internal static string BuildVisibleLogWindow(string existing, string incoming, int maxCharacters) =>
+        murrty.controls.ExtendedRichTextBox.BuildVisibleWindow(existing, incoming,
+            ValidateVisibleLogLimit(maxCharacters), Environment.NewLine, VisibleLogTruncationNotice);
 
     private void AppendVisibleLog(string message) {
         if (string.IsNullOrEmpty(message)) return;

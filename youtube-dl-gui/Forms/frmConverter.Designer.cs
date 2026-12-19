@@ -53,6 +53,7 @@
             | System.Windows.Forms.AnchorStyles.Right)));
             this.rtbConsoleOutput.Location = new System.Drawing.Point(12, 12);
             this.rtbConsoleOutput.Name = "rtbConsoleOutput";
+            this.rtbConsoleOutput.RetainRecentTransferOutput = true;
             this.rtbConsoleOutput.ReadOnly = true;
             this.rtbConsoleOutput.Size = new System.Drawing.Size(388, 211);
             this.rtbConsoleOutput.TabIndex = 1;

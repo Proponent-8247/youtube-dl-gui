@@ -122,6 +122,50 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static int RunRootExitFixture(string pidFile) {
+        Thread.Sleep(250);
+        using (Process child = Process.Start(new ProcessStartInfo(Self,
+            "--fixture tree " + Escape(pidFile + ".child")) {
+                UseShellExecute = false, CreateNoWindow = true
+            })) {
+            Stopwatch clock = Stopwatch.StartNew();
+            while (!File.Exists(pidFile + ".child.child") && clock.ElapsedMilliseconds < 4000)
+                Thread.Sleep(25);
+            return File.Exists(pidFile + ".child.child") ? 0 : 6;
+        }
+    }
+
+    private static void RootExitedNoJobCleanup() {
+        string file = Path.Combine(Environment.CurrentDirectory, "root-exit-" + Guid.NewGuid().ToString("N") + ".pid");
+        string sentinelFile = file + ".sentinel";
+        Type ownership = T("murrty.controls.ProcessOwnership");
+        DateTime start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        DateTime end = start.AddSeconds(2), snapshot = end.AddSeconds(4);
+        Equal(true, Call(ownership, null, "IsWithinParentLifetime", start.AddSeconds(1), start, end, snapshot));
+        Equal(false, Call(ownership, null, "IsWithinParentLifetime", end.AddTicks(1), start, end, snapshot));
+        Equal(false, Call(ownership, null, "IsWithinParentLifetime", start.AddTicks(-1), start, end, snapshot));
+        Equal(false, Call(ownership, null, "IsWithinParentLifetime", snapshot.AddTicks(1), start, snapshot.AddSeconds(5), snapshot));
+        using (Process sentinel = Process.Start(Fixture("hang", sentinelFile))) {
+            try {
+                PumpUntil(() => File.Exists(sentinelFile), 5000, "Unrelated sentinel did not start");
+                Throws<TimeoutException>(() => Call(T("murrty.controls.OwnedProcess"), null, "RunCore",
+                    Fixture("root-exit", file), CancellationToken.None, 6000, 4096, false));
+                AssertGone(file);
+                AssertGone(file + ".child");
+                AssertGone(file + ".child.child");
+                Require(!sentinel.HasExited, "No-job cleanup killed an unrelated process");
+            }
+            finally {
+                KillFixture(file + ".child.child");
+                KillFixture(file + ".child");
+                KillFixture(file);
+                KillFixture(sentinelFile);
+                foreach (string suffix in new[] { "", ".child", ".child.child", ".sentinel" })
+                    File.Delete(file + suffix);
+            }
+        }
+    }
+
     static partial void RunProcessTests() {
         // This console harness has no WinForms message pump. Keep probe logging from
         // synchronously dispatching to the hidden global log form on the test thread.
@@ -162,6 +206,7 @@ internal static partial class AuditRegression {
             }
             Require(!File.Exists(file), "Pre-cancelled operation started its child");
         });
+        Test("D007.NoJobRootExitPreservesUnrelatedProcesses", RootExitedNoJobCleanup);
         Test("D006.OwnedRunnerStopsDescendants", () => {
             string file = "tree.pid";
             try {

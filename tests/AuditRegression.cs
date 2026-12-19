@@ -167,6 +167,7 @@ internal static partial class AuditRegression {
             if (string.IsNullOrEmpty(mode) || string.IsNullOrEmpty(pidPath)) return 2;
             File.WriteAllText(pidPath, Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
             if (mode == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
+            if (mode == "root-exit") return RunRootExitFixture(pidPath);
             if (mode == "release") {
                 Stopwatch deadline = Stopwatch.StartNew();
                 while (!File.Exists(pidPath + ".release")) {
@@ -188,6 +189,7 @@ internal static partial class AuditRegression {
         if (args.Length >= 2 && args[0] == "--fixture") {
             if (args.Length >= 3) File.WriteAllText(args[2], Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
             if (args[1] == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
+            if (args[1] == "root-exit") return RunRootExitFixture(args[2]);
             if (args[1] == "tree") {
                 // Wait for the runner to attach ownership before creating a descendant.
                 Thread.Sleep(250);

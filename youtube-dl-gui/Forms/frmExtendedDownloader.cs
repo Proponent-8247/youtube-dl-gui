@@ -57,8 +57,13 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
     }
 
     public frmExtendedDownloader() : this (true) { }
-    private frmExtendedDownloader(bool BatchDownload) {
+    private readonly bool AllowProcessJob;
+
+    private frmExtendedDownloader(bool BatchDownload) : this(BatchDownload, true) { }
+
+    internal frmExtendedDownloader(bool BatchDownload, bool AllowProcessJob) {
         this.BatchDownload = BatchDownload;
+        this.AllowProcessJob = AllowProcessJob;
 
         InitializeComponent();
         void DisposeRetrieval(object? sender, EventArgs args) {
@@ -655,7 +660,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 }
             };
             using murrty.controls.BoundedProcessOutput Output = new(DownloadProcess);
-            using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess);
+            using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess, AllowProcessJob);
             Output.OutputDataReceived += (s, e) => {
                 if (e.Data?.Length > 0) {
                     if (e.Data.Length < 8) {
@@ -1021,7 +1026,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                     }
                 };
                 using murrty.controls.BoundedProcessOutput Output = new(DownloadProcess);
-                using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess);
+                using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess, AllowProcessJob);
                 Output.OutputDataReceived += (s, e) => {
                     if (e.Data?.Length > 0) {
                         if (e.Data.Length < 8) {

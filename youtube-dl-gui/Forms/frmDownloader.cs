@@ -11,7 +11,12 @@ internal partial class frmDownloader : LocalizedProcessingForm {
     private volatile bool CancellationRequested;
     private bool AbortBatch;            // Determines if the rest of the batch downloads should be cancelled.
 
-    public frmDownloader(DownloadInfo Info) {
+    private readonly bool AllowProcessJob;
+
+    public frmDownloader(DownloadInfo Info) : this(Info, true) { }
+
+    internal frmDownloader(DownloadInfo Info, bool AllowProcessJob) {
+        this.AllowProcessJob = AllowProcessJob;
         InitializeComponent();
         CurrentDownload = Info;
         Disposed += (sender, args) => CancellationRequested = true;
@@ -220,7 +225,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
 
                 DownloadProcess = new Process() { StartInfo = StartInfo };
                 using murrty.controls.BoundedProcessOutput Output = new(DownloadProcess);
-                using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess);
+                using murrty.controls.ProcessOwnership Ownership = new(DownloadProcess, AllowProcessJob);
                 Output.OutputDataReceived += (s, e) => {
                     if (e.Data is null || e.Data.Length == 0 || this.IsDisposed || !this.IsHandleCreated) {
                         return;

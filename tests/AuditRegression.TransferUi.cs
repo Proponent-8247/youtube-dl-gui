@@ -15,9 +15,9 @@ internal static partial class AuditRegression {
         }
         Require(condition(), message);
     }
-    private static void CloseLiveTransfer(string kind, bool flood = false) {
+    private static void CloseLiveTransfer(string kind, bool flood = false, bool rootExited = false) {
         string pidFile = Path.Combine(Environment.CurrentDirectory, "ui-" + kind + "-" + Guid.NewGuid().ToString("N") + ".pid");
-        Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", flood ? "flood" : "hang");
+        Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", rootExited ? "root-exit" : flood ? "flood" : "hang");
         Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", pidFile);
         Type verification = T("youtube_dl_gui.Verification");
         object oldDownloader = verification.GetProperty("YoutubeDlPath", All).GetValue(null, null);
@@ -27,6 +27,8 @@ internal static partial class AuditRegression {
             Set(verification, null, "YoutubeDlPath", fixture);
             Set(verification, null, "FFmpegPath", fixture);
         }
+        Type errors = T("youtube_dl_gui.Errors");
+        object oldSuppression = errors.GetProperty("suppressErrors", All).GetValue(null, null);
         Form form = null;
         Thread worker = null;
         // Program.Main normally owns this handler. Closing a real processing form
@@ -34,19 +36,20 @@ internal static partial class AuditRegression {
         Form handler = (Form)New("youtube_dl_gui.MessageHandler");
         Set(T("youtube_dl_gui.Program"), null, "QueueHandler", handler);
         try {
+            if (rootExited) Set(errors, null, "suppressErrors", true);
             if (kind == "quick") {
                 object info = Download("https://example.invalid/fixture");
                 Set(info.GetType(), info, "Type", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
                 Set(info.GetType(), info, "MostlyCustomArguments", true);
                 Set(info.GetType(), info, "CustomArguments", "--simulate");
-                form = (Form)New("youtube_dl_gui.frmDownloader", info);
+                form = rootExited ? (Form)New("youtube_dl_gui.frmDownloader", info, false) : (Form)New("youtube_dl_gui.frmDownloader", info);
             }
             else if (kind == "converter") {
                 object info = New("youtube_dl_gui.ConvertInfo", "--simulate");
                 form = (Form)New("youtube_dl_gui.frmConverter", info);
             }
             else {
-                form = (Form)New("youtube_dl_gui.frmExtendedDownloader");
+                form = rootExited ? (Form)New("youtube_dl_gui.frmExtendedDownloader", true, false) : (Form)New("youtube_dl_gui.frmExtendedDownloader");
                 ListView queue = (ListView)Field(form, "lvQueuedMedia");
                 object media = New("youtube_dl_gui.ExtendedMediaDetails", "https://example.invalid/fixture");
                 Set(media.GetType(), media, "SelectedType", Enum.Parse(T("youtube_dl_gui.DownloadType"), "Custom"));
@@ -67,12 +70,24 @@ internal static partial class AuditRegression {
                 TextBoxBase console = (TextBoxBase)Field(form, kind == "converter" ? "rtbConsoleOutput" : "rtbVerbose");
                 PumpUntil(() => console.Text.Contains("audit stress"), 5000, "No live output reached the transfer form");
             }
+            if (rootExited) {
+                PumpUntil(() => File.Exists(pidFile + ".child.child"), 6000, "Grandchild fixture did not start");
+                AssertGone(pidFile);
+                PumpUntil(() => !worker.IsAlive, 15000, "Root-exited no-job transfer did not finish");
+                AssertGone(pidFile + ".child");
+                AssertGone(pidFile + ".child.child");
+                object status = kind == "quick" ? Get(Get(form, "CurrentDownload"), "Status") : Get(form, "Status");
+                Equal("ProgramError", status.ToString());
+            }
             form.Close();
             PumpUntil(() => !worker.IsAlive && form.IsDisposed, 12000, "Close did not complete after cancelling the " + kind + " transfer");
             AssertGone(pidFile);
         }
         finally {
+            KillFixture(pidFile + ".child.child");
+            KillFixture(pidFile + ".child");
             KillFixture(pidFile);
+            Set(errors, null, "suppressErrors", oldSuppression);
             if (form != null && !form.IsDisposed) form.Dispose();
             RestoreBeforeReportingCleanupFailure(
                 () => {
@@ -137,6 +152,8 @@ internal static partial class AuditRegression {
         Test("D006.QuickCloseCompletesAfterCleanup", () => CloseLiveTransfer("quick"));
         Test("D006.ConverterCloseCompletesAfterCleanup", () => CloseLiveTransfer("converter"));
         Test("D006.ExtendedCloseCompletesAfterCleanup", () => CloseLiveTransfer("extended"));
+        Test("D006.QuickRootExitNoJobCleanup", () => CloseLiveTransfer("quick", false, true));
+        Test("D006.ExtendedRootExitNoJobCleanup", () => CloseLiveTransfer("extended", false, true));
         foreach (string kind in new[] { "quick", "converter", "extended" }) {
             string captured = kind;
             Test("Stress." + captured + "CloseDuringConcurrentOutput", () => {

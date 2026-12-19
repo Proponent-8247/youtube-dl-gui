@@ -151,6 +151,14 @@ public partial class frmMain : LocalizedForm {
                 break;
         }
 
+        switch (Saved.convertType) {
+            case 1: rbConvertAudio.Checked = true; break;
+            case 2: rbConvertCustom.Checked = true; break;
+            case 6: rbConvertAutoFFmpeg.Checked = true; break;
+            case -1: rbConvertAuto.Checked = true; break;
+            default: rbConvertVideo.Checked = true; break;
+        }
+
         if (CustomArguments.YtdlArguments.Count > 0) {
             CustomArguments.YtdlArguments.For((Arg) => cbCustomArguments.Items.Add(Arg));
             int CustomArgumentIndex = rbCustom.Checked ? Saved.CustomArgumentsIndex : Saved.CustomArgumentsIndex + 1;
@@ -185,12 +193,28 @@ public partial class frmMain : LocalizedForm {
         // startup confirmation in Shown; never delete a fixed .old by name.
     }
 
-    private void frmMain_FormClosing(object sender, FormClosingEventArgs e) {
-        this.Opacity = 0;
-        if (this.WindowState == FormWindowState.Minimized) {
-            this.WindowState = FormWindowState.Normal;
-        }
+    private void frmMain_FormClosing(object sender, FormClosingEventArgs e) =>
+        SaveBeforeClosing(e, message => Log.MessageBox(message));
 
+    internal void SaveBeforeClosing(FormClosingEventArgs e, Action<string> report) {
+        if (e.Cancel) return;
+        try {
+            SaveClosingPreferences(report);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException) {
+            e.Cancel = true;
+            this.Opacity = 1;
+            if (this.WindowState == FormWindowState.Minimized) this.WindowState = FormWindowState.Normal;
+            this.Show();
+            this.Activate();
+            Log.Write("Unable to save preferences during shutdown: " + ex.Message);
+            report("Unable to save preferences. The application remains open; correct the storage problem and retry closing. " + ex.Message);
+            return;
+        }
+        trayIcon.Visible = false;
+    }
+
+    private void SaveClosingPreferences(Action<string> report) {
         chkUseSelection.Checked = false;
         Saved.MainFormSize = this.Size;
         int CustomArgumentsIndex = Math.Max(-1, rbCustom.Checked ? cbCustomArguments.SelectedIndex : cbCustomArguments.SelectedIndex - 1);
@@ -198,12 +222,12 @@ public partial class frmMain : LocalizedForm {
             case 1:
                 if (!CustomArguments.TrySaveYtdlFileHistory(CustomArgumentsIndex, out string ArgsWriteError)) {
                     Log.Write(ArgsWriteError);
-                    Log.MessageBox(ArgsWriteError);
+                    report(ArgsWriteError);
                 }
                 break;
             case 2:
                 if (!CustomArguments.SaveYtdlHistory(CustomArgumentsIndex))
-                    Log.MessageBox("Custom argument history is invalid or may contain credentials. Existing saved presets were not overwritten.");
+                    report("Custom argument history is invalid or may contain credentials. Existing saved presets were not overwritten.");
                 break;
         }
 
@@ -237,8 +261,6 @@ public partial class frmMain : LocalizedForm {
         }
 
         Saved.MainFormLocation = this.Location;
-
-        trayIcon.Visible = false;
     }
 
     public override void LoadLanguage() {
@@ -678,11 +700,7 @@ public partial class frmMain : LocalizedForm {
         convertFromTray(ConversionType.FfmpegDefault);
     }
 
-    private void cmTrayExit_Click(object sender, EventArgs e) {
-        trayIcon.Visible = false;
-        this.Close();
-        Environment.Exit(0);
-    }
+    private void cmTrayExit_Click(object sender, EventArgs e) => this.Close();
     #endregion
 
     #region downloader
@@ -1092,7 +1110,9 @@ public partial class frmMain : LocalizedForm {
 
     private void DownloadDefaults(bool auth) =>
         StartDownload(Downloads.ExtendedDownloaderPreferExtendedForm, auth);
-    private void StartDownload(bool Extended, bool Authenticate) {
+    private void StartDownload(bool Extended, bool Authenticate) => StartDownloadCore(Extended, Authenticate, null);
+
+    internal void StartDownloadCore(bool Extended, bool Authenticate, Action<Form>? present) {
         if (txtUrl.Text.IsNullEmptyWhitespace()) {
             txtUrl.Focus();
             System.Media.SystemSounds.Exclamation.Play();
@@ -1232,7 +1252,7 @@ public partial class frmMain : LocalizedForm {
             Downloader = new frmDownloader(NewInfo);
         }
 
-        Downloader.Show();
+        if (present is null) Downloader.Show(); else present(Downloader);
 
         if (General.ClearURLOnDownload) {
             txtUrl.Clear();

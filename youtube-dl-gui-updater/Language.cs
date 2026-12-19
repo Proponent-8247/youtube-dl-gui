@@ -133,7 +133,13 @@ public static class Language {
 
     private static string ValidateCompositeFormat(string Value, string Fallback, int ArgumentCount, string Key) {
         try {
-            _ = string.Format(Value, new object[ArgumentCount]);
+            object[] markers = new object[ArgumentCount];
+            for (int i = 0; i < markers.Length; i++) markers[i] = Guid.NewGuid().ToString("N");
+            string expected = string.Format(Fallback, markers);
+            string actual = string.Format(Value, markers);
+            foreach (string marker in markers)
+                if (expected.Contains(marker) && !actual.Contains(marker))
+                    throw new FormatException("Required placeholder is missing.");
             return Value;
         }
         catch (FormatException) {

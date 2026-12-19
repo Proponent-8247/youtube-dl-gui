@@ -738,10 +738,14 @@ public partial class frmSettings : LocalizedForm {
     private void btnSettingsGeneralBrowseYoutubeDl_Click(object sender, EventArgs e) =>
         BrowseStaticDownloader(dialog => dialog.ShowDialog(this));
 
+    private static string ExecutableFilter(string description, string fallback) =>
+        (string.IsNullOrWhiteSpace(description) || description.IndexOf('|') >= 0 || description.Any(char.IsControl)
+            ? fallback : description) + " (*.EXE)|*.exe";
+
     internal void BrowseStaticDownloader(Func<OpenFileDialog, DialogResult> present) {
         using OpenFileDialog ofd = new() {
             Title = Language.ofdTitleYoutubeDl,
-            Filter = Language.ofdFilterYoutubeDl + " (*.EXE)|*.exe",
+            Filter = ExecutableFilter(Language.ofdFilterYoutubeDl, Language.InternalEnglish.ofdFilterYoutubeDl),
             FileName = Verification.GetYoutubeDlProvider(true)
         };
 
@@ -759,7 +763,7 @@ public partial class frmSettings : LocalizedForm {
     internal void BrowseStaticFfmpeg(Func<OpenFileDialog, DialogResult> present) {
         using OpenFileDialog ofd = new() {
             Title = Language.ofdTitleFFmpeg,
-            Filter = Language.ofdFilterFFmpeg + " (*.EXE)|*.exe",
+            Filter = ExecutableFilter(Language.ofdFilterFFmpeg, Language.InternalEnglish.ofdFilterFFmpeg),
             FileName = "ffmpeg.exe"
         };
 

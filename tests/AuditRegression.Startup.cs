@@ -72,12 +72,12 @@ internal static partial class AuditRegression {
             using (HttpClient network = new HttpClient(transport))
             using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 40 }) {
                 int prompts = 0, delayedTicks = 0;
+                bool committedWhilePending = false;
                 uint thread = GetCurrentThreadId();
                 timer.Tick += (sender, args) => {
                     if (transport.Waiting) {
                         delayedTicks++;
-                        Require((bool)init.GetProperty("firstTime", All).GetValue(null, null),
-                            "First-run completion committed during pending setup");
+                        committedWhilePending |= !(bool)init.GetProperty("firstTime", All).GetValue(null, null);
                     }
                     foreach (Form form in Application.OpenForms.Cast<Form>().ToArray()) {
                         if (form.GetType().FullName == "youtube_dl_gui.frmLanguage") {
@@ -121,6 +121,7 @@ internal static partial class AuditRegression {
                     timer.Start();
                     Equal(true, Call(program, null, "RunFirstTimeSetup"));
                     Equal(false, init.GetProperty("firstTime", All).GetValue(null, null));
+                    Require(!committedWhilePending, "First-run completion committed during pending setup");
                     Equal(4, prompts);
                     Equal(4, transport.Requests);
                     Require(delayedTicks >= 6, "UI timers did not run during delayed dependency requests");

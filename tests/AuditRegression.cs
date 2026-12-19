@@ -198,6 +198,15 @@ internal static partial class AuditRegression {
             return 0;
         }
         if (args.Length >= 2 && args[0] == "--fixture") {
+            if (args[1] == "exit") {
+                // This immediate-exit child is only a positive launch marker.
+                // No PID-based cleanup ever uses it. Publish directly so the
+                // protected-directory test exercises ordinary child creation,
+                // not an unrelated temporary-file rename.
+                if (args.Length >= 3) File.WriteAllText(args[2], "started");
+                Console.Error.Write("fixture failure");
+                return 7;
+            }
             if (args.Length >= 3) WriteFixtureIdentity(args[2]);
             if (args[1] == "hang") { Thread.Sleep(Timeout.Infinite); return 0; }
             if (args[1] == "root-exit") return RunRootExitFixture(args[2]);
@@ -209,7 +218,6 @@ internal static partial class AuditRegression {
                 }
                 return 0;
             }
-            if (args[1] == "exit") { Console.Error.Write("fixture failure"); return 7; }
             if (args[1] == "session-flood" || args[1] == "session-locked") {
                 int lines = args[1] == "session-flood" ? 3072 : 64;
                 string block = new string('x', 4095);

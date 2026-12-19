@@ -99,17 +99,40 @@ internal static partial class AuditRegression {
     }
 
     private static void WmvProfileCheckIsCaseInsensitive() {
-        object info = New("youtube_dl_gui.ConvertInfo", "input.mkv", "OUTPUT.WMV");
-        Set(info.GetType(), info, "Type", Enum.Parse(T("youtube_dl_gui.ConversionType"), "Video"));
-        Set(info.GetType(), info, "VideoUseProfile", true);
-        Set(info.GetType(), info, "VideoProfile", 1);
-        using (Form form = (Form)New("youtube_dl_gui.frmConverter", info)) {
-            Call(form.GetType(), form, "BeginConversion");
-            string arguments = ((TextBox)Field(form, "txtArgumentsGenerated")).Text;
-            Thread worker = (Thread)Field(form, "ConverterThread");
-            if (worker != null) PumpUntil(() => !worker.IsAlive, 5000, "Converter fixture did not exit");
-            Require(arguments.IndexOf("-profile:v", StringComparison.Ordinal) < 0,
-                "Uppercase .WMV output incorrectly received an incompatible video profile: " + arguments);
+        string root = Path.Combine(Path.GetTempPath(), "wmv-profile-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string input = Path.Combine(root, "input.mkv");
+        string output = Path.Combine(root, "OUTPUT.WMV");
+        Type verification = T("youtube_dl_gui.Verification");
+        object oldPath = verification.GetProperty("FFmpegPath", All).GetValue(null, null);
+        string oldMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
+        try {
+            File.WriteAllText(input, "source fixture");
+            Set(verification, null, "FFmpegPath", Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"));
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "conversion-publish");
+            object info = New("youtube_dl_gui.ConvertInfo", input, output);
+            Set(info.GetType(), info, "Type", Enum.Parse(T("youtube_dl_gui.ConversionType"), "Video"));
+            Set(info.GetType(), info, "VideoUseProfile", true);
+            Set(info.GetType(), info, "VideoProfile", 1);
+            using (Form form = (Form)New("youtube_dl_gui.frmConverter", info)) {
+                IntPtr handle = form.Handle;
+                Call(form.GetType(), form, "BeginConversion");
+                string arguments = ((TextBox)Field(form, "txtArgumentsGenerated")).Text;
+                Thread worker = (Thread)Field(form, "ConverterThread");
+                Require(worker != null, "Converter did not start");
+                PumpUntil(() => !worker.IsAlive, 5000, "Converter fixture did not exit");
+                Require(arguments.IndexOf("-profile:v", StringComparison.Ordinal) < 0,
+                    "Uppercase .WMV output incorrectly received an incompatible video profile: " + arguments);
+                Equal("Finished", Get(info, "Status").ToString());
+                Equal("converted fixture", File.ReadAllText(output));
+                Equal("source fixture", File.ReadAllText(input));
+                Equal(2, Directory.GetFiles(root).Length);
+            }
+        }
+        finally {
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", oldMode);
+            Set(verification, null, "FFmpegPath", oldPath);
+            Directory.Delete(root, true);
         }
     }
 

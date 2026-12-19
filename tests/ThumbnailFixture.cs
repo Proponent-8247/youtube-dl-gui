@@ -76,6 +76,12 @@ internal static class ThumbnailFixture {
             }
             return 10;
         }
+        if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "conversion-publish") {
+            int source = Array.IndexOf(args, "-i") + 1;
+            if (source == 0 || source >= args.Length || !File.Exists(args[source])) return 3;
+            File.WriteAllText(args[args.Length - 1], "converted fixture");
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "conversion-launch-probe") {
             if (string.IsNullOrEmpty(pid)) return 2;
             string temporary = pid + ".tmp";

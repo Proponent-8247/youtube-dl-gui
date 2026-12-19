@@ -21,6 +21,17 @@ internal static partial class AuditRegression {
                     form.BeginInvoke((Action)(() => {
                         if (form.IsDisposed) return;
                         string detail = string.Join("\n", DiagnosticText(form));
+                        // Compact presentation intentionally omits exception
+                        // details. Preserve the full unexpected exception for
+                        // the test oracle without changing production settings.
+                        try {
+                            object reported = Get(form, "ReportedException");
+                            if (reported != null)
+                                detail += "\n" + Get(reported, "Exception");
+                        }
+                        catch (Exception diagnosticFailure) {
+                            detail += "\nCould not extract diagnostic: " + diagnosticFailure;
+                        }
                         lock (UnexpectedDialogs) UnexpectedDialogs.Add(detail);
                         Console.WriteLine("UNEXPECTED APPLICATION ERROR: " + detail);
                         form.DialogResult = DialogResult.Abort;

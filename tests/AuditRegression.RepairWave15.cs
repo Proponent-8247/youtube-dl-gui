@@ -318,7 +318,7 @@ internal static partial class AuditRegression {
                 }
                 Require(File.Exists(record), "Ordinary remote PNG bypassed the isolated decoder process");
                 string input = File.ReadAllText(record);
-                Require(!File.Exists(input), "Isolated thumbnail decoder left its input file behind");
+                Require(!File.Exists(input), "Isolated thumbnail decoder left its normalized output behind");
             }
             finally {
                 KillFixture(pid);

@@ -1818,16 +1818,14 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
             System.Media.SystemSounds.Exclamation.Play();
             return;
         }
-        if (ProcessingThread?.IsAlive != true) {
-            sbtnDownload.Enabled = false;
-        }
-
         string? admissionError = BatchHelper.QueueAdmissionError(lvQueuedMedia.Items.Count, QueuedLinkCharacters, Link, string.Empty);
         if (admissionError is not null) {
             Log.Write(admissionError);
             System.Media.SystemSounds.Asterisk.Play();
             return;
         }
+
+        if (ProcessingThread?.IsAlive != true) sbtnDownload.Enabled = false;
 
         ListViewItem NewItem = new(Link) {
             ImageIndex = StatusIcon.Waiting,

@@ -151,6 +151,29 @@ internal sealed class YoutubeDlData {
         return null;
     }
 
+    private const int MaximumThumbnailPixels = 16 * 1024 * 1024;
+    private const int MaximumThumbnailBytes = 16 * 1024 * 1024;
+    private const uint MaximumDecoderMemoryBytes = 256 * 1024 * 1024;
+
+    // Validate the normalized PNG header before asking GDI+ to allocate.
+    // Limit individual dimensions as well as the product to exclude
+    // pathological one-pixel-wide images.
+    internal static void ValidateNormalizedThumbnail(byte[] data) {
+        if (data.Length < 33 || data[0] != 137 || data[1] != 80 || data[2] != 78 || data[3] != 71 ||
+            data[4] != 13 || data[5] != 10 || data[6] != 26 || data[7] != 10 ||
+            ReadBigEndian32(data, 8) != 13 || data[12] != (byte)'I' || data[13] != (byte)'H' ||
+            data[14] != (byte)'D' || data[15] != (byte)'R')
+            throw new InvalidDataException("The normalized thumbnail is not a PNG with a valid header.");
+        uint width = ReadBigEndian32(data, 16);
+        uint height = ReadBigEndian32(data, 20);
+        if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
+            (ulong)width * height > MaximumThumbnailPixels)
+            throw new InvalidDataException("The thumbnail dimensions exceed the permitted preview size.");
+    }
+
+    private static uint ReadBigEndian32(byte[] data, int index) =>
+        ((uint)data[index] << 24) | ((uint)data[index + 1] << 16) | ((uint)data[index + 2] << 8) | data[index + 3];
+
     public Image? GetThumbnail() => GetThumbnail(CancellationToken.None);
 
     public Image? GetThumbnail(CancellationToken Cancellation) {
@@ -160,7 +183,6 @@ internal sealed class YoutubeDlData {
             return null;
         }
 
-        const int MaximumThumbnailBytes = 16 * 1024 * 1024;
         Uri ThumbnailUri = new(this.ThumbnailLink);
         Log.Write($"Downloading the thumbnail for \"{Log.RedactDiagnosticValue(URL ?? ThumbnailLink)}\".");
         using ManagedHttpClient Client = new();
@@ -174,17 +196,20 @@ internal sealed class YoutubeDlData {
         }
 
         string DirectoryPath = Path.Combine(Path.GetTempPath(), "youtube-dl-gui-thumb-" + Guid.NewGuid().ToString("N"));
-        string InputPath = Path.Combine(DirectoryPath, "thumbnail.input");
         string OutputPath = Path.Combine(DirectoryPath, "thumbnail.png");
         Directory.CreateDirectory(DirectoryPath);
         try {
             Cancellation.ThrowIfCancellationRequested();
-            File.WriteAllBytes(InputPath, ThumbBytes);
-            OwnedProcess.Result Result = OwnedProcess.Run(new ProcessStartInfo(Verification.FFmpegPath) {
-                Arguments = "-nostdin -nostats -hide_banner -y -i " + ArgumentList.EscapeArgument(InputPath)
-                    + " -frames:v 1 " + ArgumentList.EscapeArgument(OutputPath),
+            OwnedProcess.Result Result = OwnedProcess.RunLimitedInput(new ProcessStartInfo(Verification.FFmpegPath) {
+                // Only piped image/container input, never arbitrary URLs or
+                // locally referenced media. The decoder rejects oversized
+                // dimensions before full-frame allocation; the Windows job
+                // also limits aggregate committed memory for the helper.
+                Arguments = "-nostdin -nostats -hide_banner -y -max_alloc 67108864 -max_pixels 16777216 -threads 1"
+                    + " -protocol_whitelist pipe -format_whitelist png_pipe,jpeg_pipe,webp_pipe,gif,gif_pipe,bmp_pipe,tiff_pipe,mov"
+                    + " -i pipe:0 -frames:v 1 -threads 1 -c:v png -fs 16777216 " + ArgumentList.EscapeArgument(OutputPath),
                 WindowStyle = ProcessWindowStyle.Hidden,
-            }, Cancellation, 60_000, 1024 * 1024);
+            }, ThumbBytes, Cancellation, 60_000, 1024 * 1024, MaximumDecoderMemoryBytes);
             if (Result.ExitCode != 0 || !File.Exists(OutputPath)) return null;
             if (new FileInfo(OutputPath).Length > MaximumThumbnailBytes) {
                 throw new InvalidDataException("The normalized thumbnail exceeds the permitted size.");
@@ -193,7 +218,6 @@ internal sealed class YoutubeDlData {
         }
         finally {
             try {
-                if (File.Exists(InputPath)) File.Delete(InputPath);
                 if (File.Exists(OutputPath)) File.Delete(OutputPath);
                 Directory.Delete(DirectoryPath);
             }
@@ -202,9 +226,10 @@ internal sealed class YoutubeDlData {
         }
 
         Cancellation.ThrowIfCancellationRequested();
+        ValidateNormalizedThumbnail(ThumbBytes);
         using MemoryStream Stream = new(ThumbBytes);
         using Image Thumbnail = Image.FromStream(Stream);
-        if ((long)Thumbnail.Width * Thumbnail.Height > 16 * 1024 * 1024) {
+        if ((long)Thumbnail.Width * Thumbnail.Height > MaximumThumbnailPixels) {
             throw new InvalidDataException("The thumbnail dimensions exceed the permitted preview size.");
         }
         Cancellation.ThrowIfCancellationRequested();

@@ -39,7 +39,21 @@ internal static class OwnedProcess {
         RunCore(StartInfo, Cancellation, TimeoutMilliseconds, MaximumOutputCharacters, true);
 
     internal static Result RunCore(ProcessStartInfo StartInfo, CancellationToken Cancellation,
-        int TimeoutMilliseconds, int MaximumOutputCharacters, bool AllowJob) {
+        int TimeoutMilliseconds, int MaximumOutputCharacters, bool AllowJob) =>
+        RunInternal(StartInfo, Cancellation, TimeoutMilliseconds, MaximumOutputCharacters, AllowJob, null, 0);
+
+    // Untrusted decoder data is not supplied until the helper belongs to a
+    // mandatory memory-limited job. Ordinary download helpers retain the
+    // existing optional-job compatibility behavior.
+    internal static Result RunLimitedInput(ProcessStartInfo StartInfo, byte[] Input, CancellationToken Cancellation,
+        int TimeoutMilliseconds, int MaximumOutputCharacters, uint MaximumMemoryBytes) {
+        if (Input is null) throw new ArgumentNullException(nameof(Input));
+        if (MaximumMemoryBytes == 0) throw new ArgumentOutOfRangeException(nameof(MaximumMemoryBytes));
+        return RunInternal(StartInfo, Cancellation, TimeoutMilliseconds, MaximumOutputCharacters, true, Input, MaximumMemoryBytes);
+    }
+
+    private static Result RunInternal(ProcessStartInfo StartInfo, CancellationToken Cancellation,
+        int TimeoutMilliseconds, int MaximumOutputCharacters, bool AllowJob, byte[]? Input, uint MaximumMemoryBytes) {
         if (StartInfo is null) throw new ArgumentNullException(nameof(StartInfo));
         if (TimeoutMilliseconds <= 0) throw new ArgumentOutOfRangeException(nameof(TimeoutMilliseconds));
         if (MaximumOutputCharacters <= 0) throw new ArgumentOutOfRangeException(nameof(MaximumOutputCharacters));
@@ -55,7 +69,8 @@ internal static class OwnedProcess {
 
         using Process Child = new() { StartInfo = StartInfo };
         // Ownership exists before Start: failures in Start/pipe setup must also attempt cleanup.
-        using ProcessOwnership Ownership = new(Child, AllowJob);
+        using ProcessOwnership Ownership = new(Child, AllowJob, MaximumMemoryBytes);
+        Task? InputWrite = null;
         Task<string>? Output = null;
         Task<string>? Error = null;
         Stopwatch Clock = Stopwatch.StartNew();
@@ -63,10 +78,21 @@ internal static class OwnedProcess {
             Cancellation.ThrowIfCancellationRequested();
             Child.Start();
             Ownership.Attach();
-            Child.StandardInput.Close();
             OutputBudget Budget = new(MaximumOutputCharacters);
             Output = ReadBounded(Child.StandardOutput, Budget);
             Error = ReadBounded(Child.StandardError, Budget);
+            if (Input is null) Child.StandardInput.Close();
+            else {
+                Stream inputPipe = Child.StandardInput.BaseStream;
+                InputWrite = Task.Run(() => {
+                    using (inputPipe) {
+                        // A decoder can finish the first frame without consuming
+                        // the remaining encoded data. Closing its pipe is normal.
+                        try { inputPipe.Write(Input, 0, Input.Length); }
+                        catch (IOException) { }
+                    }
+                });
+            }
 
             // The deadline covers both process execution and pipe draining. A descendant
             // inheriting a pipe must not turn a timed wait into an unbounded WaitForExit().
@@ -74,7 +100,8 @@ internal static class OwnedProcess {
                 Cancellation.ThrowIfCancellationRequested();
                 if (Output.IsFaulted) Output.GetAwaiter().GetResult();
                 if (Error.IsFaulted) Error.GetAwaiter().GetResult();
-                if (Child.HasExited && Output.IsCompleted && Error.IsCompleted) {
+                if (InputWrite?.IsFaulted == true) InputWrite.GetAwaiter().GetResult();
+                if (Child.HasExited && Output.IsCompleted && Error.IsCompleted && (InputWrite?.IsCompleted ?? true)) {
                     Cancellation.ThrowIfCancellationRequested();
                     return new(Output.GetAwaiter().GetResult(), Error.GetAwaiter().GetResult(), Child.ExitCode);
                 }
@@ -89,6 +116,7 @@ internal static class OwnedProcess {
             Ownership.Dispose();
             try { Child.StandardOutput.Dispose(); } catch (InvalidOperationException) { }
             try { Child.StandardError.Dispose(); } catch (InvalidOperationException) { }
+            Observe(InputWrite);
             Observe(Output);
             Observe(Error);
         }
@@ -121,25 +149,39 @@ internal static class OwnedProcess {
 internal sealed class ProcessOwnership : IDisposable {
     private readonly Process Child;
     private SafeKernelHandle? Job;
+    private readonly bool RequireMemoryJob;
     private int Disposed;
 
     internal ProcessOwnership(Process Child) : this(Child, true) { }
 
-    internal ProcessOwnership(Process Child, bool AllowJob) {
+    internal ProcessOwnership(Process Child, bool AllowJob) : this(Child, AllowJob, 0) { }
+
+    internal ProcessOwnership(Process Child, bool AllowJob, uint MaximumMemoryBytes) {
         this.Child = Child ?? throw new ArgumentNullException(nameof(Child));
-        if (!AllowJob) return;
+        RequireMemoryJob = MaximumMemoryBytes != 0;
+        if (!AllowJob) {
+            if (RequireMemoryJob) throw new InvalidOperationException("A memory-limited helper requires a Windows job.");
+            return;
+        }
         SafeKernelHandle Candidate = CreateJobObject(IntPtr.Zero, null);
         if (Candidate.IsInvalid) {
             Candidate.Dispose();
+            if (RequireMemoryJob) throw new InvalidOperationException("Could not create a required memory-limited job.");
             return;
         }
         ExtendedLimitInformation Limits = new();
         Limits.Basic.LimitFlags = 0x00002000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if (RequireMemoryJob) {
+            Limits.Basic.LimitFlags |= 0x00000100 | 0x00000200; // PROCESS_MEMORY | JOB_MEMORY
+            Limits.ProcessMemoryLimit = new UIntPtr(MaximumMemoryBytes);
+            Limits.JobMemoryLimit = new UIntPtr(MaximumMemoryBytes);
+        }
         if (SetInformationJobObject(Candidate, 9, ref Limits, (uint)Marshal.SizeOf<ExtendedLimitInformation>())) {
             Job = Candidate;
         }
         else {
             Candidate.Dispose();
+            if (RequireMemoryJob) throw new InvalidOperationException("Could not configure the required decoder memory ceiling.");
         }
     }
 
@@ -151,6 +193,7 @@ internal sealed class ProcessOwnership : IDisposable {
             // Existing job restrictions, particularly on Windows 7, must not break a download.
             Job.Dispose();
             Job = null;
+            if (RequireMemoryJob) throw new InvalidOperationException("Could not attach the decoder to its required memory-limited job.");
             Trace.WriteLine("Process job assignment was unavailable; using best-effort process-tree cleanup.");
         }
     }

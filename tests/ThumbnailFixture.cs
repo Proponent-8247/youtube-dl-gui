@@ -129,6 +129,27 @@ internal static class ThumbnailFixture {
         string record = Environment.GetEnvironmentVariable("YTDL_AUDIT_THUMB_INPUT");
         int input = Array.IndexOf(args, "-i") + 1;
         if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(record) || input == 0 || input >= args.Length) return 2;
+        if (args[input] == "pipe:0") {
+            string output = args[args.Length - 1];
+            File.WriteAllText(record, output);
+            WriteFixtureIdentity(pid);
+            if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "thumbnail-normalize") {
+                using (Stream stream = Console.OpenStandardInput())
+                using (FileStream file = File.Create(output))
+                    stream.CopyTo(file);
+                return 0;
+            }
+            if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "thumbnail-oversized-output") {
+                using (Stream stream = Console.OpenStandardInput()) stream.CopyTo(Stream.Null);
+                // PNG header claiming a huge frame; no need to allocate the frame.
+                byte[] png = { 137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,
+                    0,1,0,0,0,1,0,0,8,2,0,0,0,0,0,0,0 };
+                File.WriteAllBytes(output, png);
+                return 0;
+            }
+            Thread.Sleep(Timeout.Infinite);
+            return 0;
+        }
         File.WriteAllText(record, args[input]);
         WriteFixtureIdentity(pid);
         if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "thumbnail-normalize") {

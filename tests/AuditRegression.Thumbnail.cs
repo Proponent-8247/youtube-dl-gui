@@ -92,6 +92,20 @@ internal static partial class AuditRegression {
                 }
             }
         });
+        Test("RESOURCE.ThumbnailPngHeaderIsBoundedBeforeGdiAllocation", () => {
+            Type data = T("youtube_dl_gui.YoutubeDlData");
+            byte[] valid = TinyPng(2, 3);
+            Call(data, null, "ValidateNormalizedThumbnail", valid);
+            byte[] huge = (byte[])valid.Clone();
+            huge[16] = 0; huge[17] = 1; huge[18] = 0; huge[19] = 0;
+            Throws<InvalidDataException>(() => Call(data, null, "ValidateNormalizedThumbnail", huge));
+            Throws<InvalidDataException>(() => Call(data, null, "ValidateNormalizedThumbnail", new byte[] { 137, 80, 78, 71 }));
+            using (IDisposable decoder = UseThumbnailNormalizer())
+            using (LoopbackResponse server = new LoopbackResponse(200, valid, null, false, "/preview.png")) {
+                Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "thumbnail-oversized-output");
+                Throws<InvalidDataException>(() => Call(data, ThumbnailData(server.Uri), "GetThumbnail"));
+            }
+        });
         Test("N004.ThumbnailConversionCancellationCleansProcessAndFiles", () => {
             MethodInfo method = CancelableThumbnail();
             object http = HttpClient();
@@ -104,7 +118,7 @@ internal static partial class AuditRegression {
             Environment.SetEnvironmentVariable("YTDL_AUDIT_THUMB_INPUT", sourceRecord);
             Task task = null;
             using (CancellationTokenSource cancel = new CancellationTokenSource())
-            using (LoopbackResponse server = new LoopbackResponse(200, new byte[] { 1, 2, 3 }, null, false, "/preview.WEBP?size=small")) {
+            using (LoopbackResponse server = new LoopbackResponse(200, TinyPng(2, 3), null, false, "/preview.WEBP?size=small")) {
                 try {
                     Set(T("youtube_dl_gui.Verification"), null, "FFmpegPath", Path.Combine(Path.GetDirectoryName(Self), "ThumbnailFixture.exe"));
                     task = Task.Run(() => InvokeThumbnail(method, ThumbnailData(server.Uri), cancel.Token));
@@ -113,9 +127,9 @@ internal static partial class AuditRegression {
                     PumpUntil(() => task.IsCompleted, 8000, "Thumbnail converter did not cancel");
                     Throws<OperationCanceledException>(() => task.GetAwaiter().GetResult());
                     AssertGone(pid);
-                    string input = File.ReadAllText(sourceRecord);
-                    Require(!File.Exists(input), "Thumbnail input was not removed");
-                    Require(!Directory.Exists(Path.GetDirectoryName(input)), "Thumbnail temporary directory was not removed");
+                    string output = File.ReadAllText(sourceRecord);
+                    Require(!File.Exists(output), "Thumbnail output was not removed");
+                    Require(!Directory.Exists(Path.GetDirectoryName(output)), "Thumbnail temporary directory was not removed");
                 }
                 finally {
                     cancel.Cancel();

@@ -4,7 +4,14 @@ using System.Reflection;
 
 internal static partial class AuditRegression {
     private static void ExceptionDialogRollDisposesCryptographicGenerator() {
-        Type dialog = T("murrty.logging.frmException");
+        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));
+        VerifyScopedExceptionRoll(T("murrty.logging.frmException"),
+            Path.Combine(root, "youtube-dl-gui", "Logging", "Forms", "frmException.cs"));
+        VerifyScopedExceptionRoll(LoadUpdaterAssembly().GetType("murrty.logging.frmException", true),
+            Path.Combine(root, "youtube-dl-gui-updater", "Logging", "Forms", "frmException.cs"));
+    }
+
+    private static void VerifyScopedExceptionRoll(Type dialog, string path) {
         MethodInfo generate = dialog.GetMethod("GenerateUwURoll", All);
         Require(generate != null && generate.IsStatic && generate.ReturnType == typeof(int),
             "Exception dialog has no isolated, synchronous cryptographic-roll helper");
@@ -16,8 +23,7 @@ internal static partial class AuditRegression {
                 "Cryptographic exception-dialog roll left its previous range");
         }
 
-        string root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(App.Location), "..", "..", ".."));
-        string source = File.ReadAllText(Path.Combine(root, "youtube-dl-gui", "Logging", "Forms", "frmException.cs"));
+        string source = File.ReadAllText(path);
         int begin = source.IndexOf("private static int GenerateUwURoll()", StringComparison.Ordinal);
         int end = source.IndexOf("public frmException(", begin < 0 ? 0 : begin, StringComparison.Ordinal);
         Require(begin >= 0 && end > begin, "Scoped RNG helper is not separate from dialog constructor");

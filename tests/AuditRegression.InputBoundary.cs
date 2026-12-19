@@ -191,6 +191,31 @@ internal static partial class AuditRegression {
                 Equal(int.MaxValue, picker.GetType().GetProperty("Hours", All).GetValue(picker, null));
             }
         });
+        Test("CR_O003.TimePickerEditCommitsOnlyCompleteValidValue", () => {
+            using (Control picker = (Control)New("murrty.controls.TimePicker")) {
+                Set(picker.GetType(), picker, "DateBasedTime", false);
+                Set(picker.GetType(), picker, "ShowMilliseconds", true);
+                Call(picker.GetType(), picker, "SetValue", 5, 6, 7, 8);
+                int changes = 0;
+                EventHandler changed = (sender, args) => changes++;
+                picker.GetType().GetEvent("OnValueChanged", All).AddEventHandler(picker, changed);
+                TextBox display = (TextBox)Field(picker, "TimeDisplay");
+                foreach (string invalid in new[] { "12:34:56", "12:bad:56.321", "2147483648:34:56.321", "12:34:56." }) {
+                    Call(picker.GetType(), picker, "TimeDisplay_KeyDown", display, new KeyEventArgs(Keys.D1));
+                    display.Text = invalid;
+                    Call(picker.GetType(), picker, "TimeDisplay_LostFocus", display, EventArgs.Empty);
+                    Equal("05:06:07.008", display.Text);
+                    Equal(TimeSpan.FromMilliseconds(18367008), Get(picker, "TimeSpan"));
+                    Equal(0, changes);
+                }
+                Call(picker.GetType(), picker, "TimeDisplay_KeyDown", display, new KeyEventArgs(Keys.D1));
+                display.Text = "12:34:56.321";
+                Call(picker.GetType(), picker, "TimeDisplay_LostFocus", display, EventArgs.Empty);
+                Equal("12:34:56.321", display.Text);
+                Equal(new TimeSpan(0, 12, 34, 56, 321), Get(picker, "TimeSpan"));
+                Equal(1, changes);
+            }
+        });
         Test("RESOURCE.BatchImportsBoundBytesLinesAndCharactersBeforeQueueMutation", () => {
             Type helper = T("youtube_dl_gui.BatchHelper");
             string file = Path.Combine(Path.GetTempPath(), "batch-import-" + Guid.NewGuid().ToString("N") + ".txt");

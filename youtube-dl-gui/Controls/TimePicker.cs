@@ -163,33 +163,21 @@ public sealed class TimePicker : UserControl {
         UpdateDisplay();
     }
     private void UpdateControl() {
-        string[] Parts = TimeDisplay.Text.Trim().Split(":".ToCharArray());
-        if (Parts.Length != 3) {
+        string[] parts = TimeDisplay.Text.Trim().Split(':');
+        string[] seconds = parts.Length == 3 ? parts[2].Split('.') : Array.Empty<string>();
+        int milliseconds = 0;
+        if (parts.Length != 3 || seconds.Length != (ShowMilliseconds ? 2 : 1) ||
+            !int.TryParse(parts[0], out int hours) ||
+            !int.TryParse(parts[1], out int minutes) ||
+            !int.TryParse(seconds[0], out int wholeSeconds) ||
+            (ShowMilliseconds && !int.TryParse(seconds[1], out milliseconds))) {
             SpecifyingNumbers = false;
             UpdateDisplay();
             return;
         }
 
-        if (ShowMilliseconds) {
-            string[] SecondParts = Parts[2].Split(".".ToCharArray());
-            if (SecondParts.Length != 2) {
-                SpecifyingNumbers = false;
-                UpdateDisplay();
-                return;
-            }
-            this.Seconds = !int.TryParse(SecondParts[0], out int ParseSeconds) || ParseSeconds < 0 ? 0 : ParseSeconds >= 59 ? 59 : ParseSeconds;
-            this.Milliseconds = !int.TryParse(SecondParts[1], out int ParseMilliseconds) || ParseMilliseconds < 0 ? 0 : ParseMilliseconds >= 999 ? 999 : ParseMilliseconds;
-        }
-        else {
-            this.Seconds = !int.TryParse(Parts[2], out int ParseSeconds) || ParseSeconds < 0 ? 0: ParseSeconds >= 59 ? 59 : ParseSeconds;
-            this.Milliseconds = 0;
-        }
-
-        this.Hours = !int.TryParse(Parts[0], out int ParseHours) || ParseHours < 0 ? 0 : ParseHours >= 25 && DateBasedTime ? 24 : ParseHours;
-        this.Minutes = !int.TryParse(Parts[1], out int ParseMinutes) || ParseMinutes < 0 ? 0 : ParseMinutes >= 59 ? 59 : ParseMinutes;
-
-        UpdateHourSeparator();
-        UpdateDisplay();
+        // Commit only after the entire edit is valid; never retain a hybrid time.
+        SetValue(hours, minutes, wholeSeconds, milliseconds);
         SpecifyingNumbers = false;
         OnValueChanged?.Invoke(null, EventArgs.Empty);
     }

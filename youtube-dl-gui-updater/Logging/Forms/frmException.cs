@@ -15,6 +15,14 @@ internal sealed partial class frmException : Form {
     private DwmCompositionInfo DwmInfo { get; }
     private bool UwU_ify { get; }
 
+    private static int GenerateUwURoll() {
+        byte[] bytes = new byte[sizeof(double)];
+        using RandomNumberGenerator rng = RandomNumberGenerator.Create();
+        rng.GetBytes(bytes);
+        uint value = BitConverter.ToUInt32(bytes, 0);
+        return (int)Math.Floor(5000d * (value / (uint.MaxValue + 1.0)));
+    }
+
     public frmException(ExceptionInfo ReportedException) {
         if (ReportedException is null) {
             Log.MessageBox("The reported exception is null and the exception cannot be displayed.");
@@ -43,12 +51,7 @@ internal sealed partial class frmException : Form {
         }
 
         // Roll for UwU-ification.
-        using RandomNumberGenerator RNG = RandomNumberGenerator.Create();
-        byte[] ByteData = new byte[sizeof(double)];
-        RNG.GetBytes(ByteData);
-        uint RandUint = BitConverter.ToUInt32(ByteData, 0);
-        int GeneratedNumber = (int)Math.Floor(5000d * (RandUint / (uint.MaxValue + 1.0)));
-        UwU_ify = GeneratedNumber == 621;
+        UwU_ify = GenerateUwURoll() == 621;
 
         // Set the language.
         LoadLanguage();

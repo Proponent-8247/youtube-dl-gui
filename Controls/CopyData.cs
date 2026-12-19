@@ -25,10 +25,10 @@ public struct UpdateData {
 }
 [StructLayout(LayoutKind.Sequential)]
 internal readonly struct ApplicationHandles {
-    public nint MessageHandle { get; }
+    public string PipeName { get; }
     public int ProcessID { get; }
-    public ApplicationHandles(nint MessageHandle, int ProcessID) {
-        this.MessageHandle = MessageHandle;
+    public ApplicationHandles(string PipeName, int ProcessID) {
+        this.PipeName = PipeName;
         this.ProcessID = ProcessID;
     }
 }

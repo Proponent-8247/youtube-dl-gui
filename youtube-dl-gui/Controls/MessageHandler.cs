@@ -2,12 +2,9 @@
 namespace youtube_dl_gui;
 using System.Windows.Forms;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 public partial class MessageHandler : Form {
     public bool AcceptMessages { get; private set;} = false;
     public bool AwaitingExit { get; private set; } = false;
-    private bool CanUpdate { get; set; } = false;
-    private nint ExpectedUpdaterWindow { get; set; } = 0;
     private int pendingInstanceCommands;
 
     internal bool TryPostInstanceCommand(ArgumentType kind, string data) {
@@ -82,17 +79,6 @@ public partial class MessageHandler : Form {
         this.Dispose();
     }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(nint WindowHandle, out uint ProcessId);
-
-    private static bool IsExpectedUpdaterWindow(nint WindowHandle) {
-        if (WindowHandle == 0 || GetWindowThreadProcessId(WindowHandle, out uint ProcessId) == 0
-        || ProcessId == 0 || ProcessId > int.MaxValue) {
-            return false;
-        }
-        return Updater.IsExpectedUpdaterProcess((int)ProcessId);
-    }
-
     private static void ShowActiveForm() {
         Form? target = Program.MainForm;
         bool processing = target is null;
@@ -117,88 +103,14 @@ public partial class MessageHandler : Form {
     [DebuggerStepThrough]
     protected override void WndProc(ref Message m) {
         switch (m.Msg) {
-            // Sender-provided HWNDs and sentinel values cannot authenticate a
-            // window message. Single-instance requests now use the named pipe.
+            // Window-message metadata cannot authenticate the sender.
+            // Both secondary-instance and updater requests use local pipes.
             case CopyData.WM_COPYDATA:
             case CopyData.WM_SHOWFORM:
+            case CopyData.WM_UPDATEDATAREQUEST:
+            case CopyData.WM_UPDATERREADY:
                 m.Result = IntPtr.Zero;
                 break;
-
-            // WM_UPDATEDATAREQUEST is a custom message.
-            // Only allowed when the updater is launched from youtube-dl-gui.
-            case CopyData.WM_UPDATEDATAREQUEST: {
-                if (!IsExpectedUpdaterWindow(m.WParam)) {
-#if DEBUG
-                    if (Program.AuditUpdaterIpcMode) {
-                        System.Threading.Interlocked.Increment(ref Program.AuditUpdaterRejectedRequests);
-                        Program.WriteAuditUpdaterIpcResult("early-rejected=1");
-                    }
-#endif
-                    m.Result = IntPtr.Zero;
-                    break;
-                }
-                if (Updater.LastChecked is null) {
-                    Updater.ClearExpectedUpdaterProcess();
-                    Log.MessageBox("LastChecked is null.");
-                    m.Result = IntPtr.Zero;
-                    break;
-                }
-                UpdateData Data = new() {
-                    FileName = AppDomain.CurrentDomain.FriendlyName,
-                    NewVersion = Updater.LastChecked.Version,
-                    UpdateHash = Updater.LastChecked.ExecutableHash ?? new string('0', 64)
-                };
-                CopyDataStruct DataStruct = new();
-                nint CopyDataBuffer = 0;
-                nint DataBuffer = 0;
-                ExpectedUpdaterWindow = m.WParam;
-                try {
-                    DataBuffer = CopyData.NintAlloc(Data);
-                    DataStruct.cbData = Marshal.SizeOf(Data);
-                    DataStruct.dwData = 1;
-                    DataStruct.lpData = DataBuffer;
-                    CopyDataBuffer = CopyData.NintAlloc(DataStruct);
-#if DEBUG
-                    if (Program.AuditUpdaterIpcMode) {
-                        CopyDataStruct Malformed = DataStruct;
-                        Malformed.cbData = Math.Max(1, DataStruct.cbData - 1);
-                        nint MalformedBuffer = CopyData.NintAlloc(Malformed);
-                        try {
-                            CopyData.SendMessage(m.WParam, CopyData.WM_COPYDATA, Handle, MalformedBuffer);
-                            Program.WriteAuditUpdaterIpcResult("malformed-sent=1");
-                        }
-                        finally { CopyData.NintFree(ref MalformedBuffer); }
-                    }
-#endif
-                    // SendMessage is synchronous: the updater can acknowledge inside this call.
-                    CanUpdate = true;
-                    CopyData.SendMessage(m.WParam, CopyData.WM_COPYDATA, Handle, CopyDataBuffer);
-                }
-                finally {
-                    CanUpdate = false;
-                    ExpectedUpdaterWindow = 0;
-                    Updater.ClearExpectedUpdaterProcess();
-                    CopyData.NintFree(ref CopyDataBuffer);
-                    CopyData.NintFree(ref DataBuffer);
-                }
-                m.Result = IntPtr.Zero;
-            } break;
-
-            // WM_UPDATERREADY is a custom message.
-            // Only ran when WM_UPDATEDATAREQUEST has been called at least once.
-            // Other cases, this is not a valid request.
-            case CopyData.WM_UPDATERREADY: {
-                // LRESULT=1 is an explicit authenticated parent ACK. A delivered
-                // message with an unsolicited/incorrect updater HWND stays zero.
-                nint accepted = 0;
-                if (CanUpdate && m.WParam == ExpectedUpdaterWindow) {
-                    CanUpdate = false;
-                    Updater.ClearExpectedUpdaterProcess();
-                    Program.KillForUpdate();
-                    accepted = 1;
-                }
-                m.Result = accepted;
-            } break;
 
             default: {
                 base.WndProc(ref m);

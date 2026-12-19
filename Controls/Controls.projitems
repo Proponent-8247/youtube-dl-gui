@@ -11,6 +11,7 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)BetterFolderBrowser.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)CopyData.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)LocalPipe.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Enums\AllowedCharacters.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Enums\ButtonAlignment.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Enums\ProgressState.cs" />

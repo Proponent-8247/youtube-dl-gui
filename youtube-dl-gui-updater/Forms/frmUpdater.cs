@@ -2,6 +2,8 @@
 
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Reflection;
@@ -13,7 +15,6 @@ using static youtube_dl_gui.UpdateTransactionRecovery;
 internal partial class frmUpdater : Form {
     private const int MaxRetries = 5;
     private const int RetryDelay = 1_000;
-    private const uint ParentMessageTimeoutMilliseconds = 2_000;
     private const string ApplicationDownloadUrl = "https://github.com/Proponent-8247/{0}/releases/download/{1}/{0}.exe";
 
     private UpdateData UpdateData;
@@ -23,7 +24,7 @@ internal partial class frmUpdater : Form {
     private bool WaitingForApplication;
     private bool UpdateDataAccepted;
     // Data transfer is one-shot; READY authorization is a separate state.
-    // Denied READY must never allow a second WM_COPYDATA to mutate UpdateData.
+    // Denied READY must never allow another packet to mutate UpdateData.
     private bool UpdateReadyAcknowledged;
     // The WinForms event must own this task until its cancellation/rollback has
     // completed; no continuation may operate on a disposed updater form.
@@ -88,6 +89,7 @@ internal partial class frmUpdater : Form {
         else {
             this.ApplicationData = ApplicationData.Value;
             ProgramProcess = Process.GetProcessById(this.ApplicationData.ProcessID);
+            _ = ProgramProcess.Handle;
             pbDownloadProgress.Text = "waiting for update data...";
         }
     }
@@ -97,16 +99,6 @@ internal partial class frmUpdater : Form {
             pbDownloadProgress.Text = "getting latest version...";
         }
         else this.UpdateData = UpdateData.Value;
-    }
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint GetWindowThreadProcessId(nint WindowHandle, out uint ProcessId);
-
-    private bool IsExpectedApplicationWindow(nint WindowHandle) {
-        if (WindowHandle == 0 || ApplicationData.ProcessID <= 0
-        || GetWindowThreadProcessId(WindowHandle, out uint ProcessId) == 0
-        || ProcessId != (uint)ApplicationData.ProcessID) return false;
-        return true;
     }
 
     private static bool IsSimpleExecutableName(string FileName) {
@@ -122,9 +114,9 @@ internal partial class frmUpdater : Form {
         FileName = null;
         if (ApplicationData.ProcessID <= 0) return false;
         try {
-            using Process ExpectedProcess = Process.GetProcessById(ApplicationData.ProcessID);
-            if (ExpectedProcess.HasExited) return false;
-            string Candidate = ExpectedProcess.MainModule?.FileName;
+            if (ProgramProcess is null || ProgramProcess.Id != ApplicationData.ProcessID || ProgramProcess.HasExited) return false;
+            _ = ProgramProcess.Handle;
+            string Candidate = ProgramProcess.MainModule?.FileName;
             if (string.IsNullOrWhiteSpace(Candidate)) return false;
             FileName = Path.GetFullPath(Candidate);
             return FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
@@ -155,69 +147,75 @@ internal partial class frmUpdater : Form {
     }
 
     protected override void WndProc(ref Message m) {
-        switch (m.Msg) {
-            case CopyData.WM_COPYDATA: {
-                if (UpdateDataAccepted || ApplicationData.MessageHandle == 0
-                || m.WParam != ApplicationData.MessageHandle || m.LParam == IntPtr.Zero
-                || !IsExpectedApplicationWindow(m.WParam)) {
-                    m.Result = IntPtr.Zero;
-                    break;
-                }
-                CopyDataStruct DataStruct;
-                try { DataStruct = m.GetCopyDataStructure(); }
-                catch { m.Result = IntPtr.Zero; break; }
-                if (DataStruct.lpData == IntPtr.Zero || DataStruct.cbData != Marshal.SizeOf<UpdateData>()) {
-                    m.Result = IntPtr.Zero;
-                    break;
-                }
-                UpdateData Candidate = CopyData.GetParam<UpdateData>(m.LParam);
-                if (!IsSimpleExecutableName(Candidate.FileName) || !IsSha256(Candidate.UpdateHash)
-                || !TryGetExpectedApplicationPath(out string ExpectedApplicationPath)) {
-                    m.Result = IntPtr.Zero;
-                    break;
-                }
-                Candidate.UpdateHash = Candidate.UpdateHash.ToLowerInvariant();
-                Candidate.FileName = ExpectedApplicationPath;
-                UpdateData = Candidate;
-                UpdateDataAccepted = true;
+        if (m.Msg == CopyData.WM_COPYDATA) {
+            // No caller-supplied window handle can authenticate update data.
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    private bool TryAcceptUpdateData(UpdateData candidate) {
+        if (UpdateDataAccepted || !IsSimpleExecutableName(candidate.FileName) || !IsSha256(candidate.UpdateHash)
+            || !TryGetExpectedApplicationPath(out string expectedPath)) return false;
+        candidate.UpdateHash = candidate.UpdateHash.ToLowerInvariant();
+        candidate.FileName = expectedPath;
+        UpdateData = candidate;
+        UpdateDataAccepted = true;
+        return true;
+    }
+
+    private async Task AuthenticateParentAsync(CancellationToken cancellation) {
+        if (!LocalPipe.IsUpdateName(ApplicationData.PipeName))
+            throw new TimeoutException("No authenticated parent update channel was supplied.");
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(LocalPipe.UpdateTimeoutMilliseconds);
+        using NamedPipeClientStream pipe = new(".", ApplicationData.PipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        using CancellationTokenRegistration abort = deadline.Token.Register(() => pipe.Dispose());
+        try {
 #if DEBUG
-                if (AuditIpcMode) {
-                    AuditWrite("accepted=1");
-                    AuditWrite($"target={Candidate.FileName}");
-                    AuditWrite($"version={Candidate.NewVersion}");
-                    AuditWrite($"hash={Candidate.UpdateHash}");
-                    AuditWrite($"app-pid={ApplicationData.ProcessID}");
-                    AuditWrite($"updater-pid={Process.GetCurrentProcess().Id}");
-                    AuditWrite($"ptr-size={IntPtr.Size}");
-                    AuditWrite($"update-size={Marshal.SizeOf<UpdateData>()}");
-                    AuditWrite($"copydata-size={Marshal.SizeOf<CopyDataStruct>()}");
-                }
+            if (AuditIpcMode) AuditWrite($"updater-window={Handle}");
 #endif
-                // The parent is synchronously inside SendMessage(WM_COPYDATA).
-                // Using SMTO_BLOCK here prevents the sender from dispatching the
-                // nested WM_UPDATERREADY and can deadlock for the full timeout.
-                // Permit reentrant send-message processing on the parent thread.
-                bool readyDelivered = CopyData.TrySendMessageReentrantWithResult(
-                    ApplicationData.MessageHandle, CopyData.WM_UPDATERREADY,
-                    this.Handle, 0, ParentMessageTimeoutMilliseconds, out nint readyResult);
-                bool readyAccepted = readyDelivered && readyResult == 1;
-                // Do not clear UpdateDataAccepted when READY fails. A packet was
-                // already accepted, and the one-shot target/hash freeze must
-                // remain in force even if the parent rejects authorization.
-                UpdateReadyAcknowledged = readyAccepted;
+            await pipe.ConnectAsync(LocalPipe.UpdateTimeoutMilliseconds, deadline.Token);
+            if (!LocalPipe.IsExpectedPeer(pipe, ProgramProcess, server: false))
+                throw new InvalidOperationException("The update pipe is not owned by the expected parent process.");
+            UpdateData candidate = await LocalPipe.ReadUpdateAsync(pipe, deadline.Token);
+            if (!LocalPipe.IsExpectedPeer(pipe, ProgramProcess, server: false) || !TryAcceptUpdateData(candidate))
+                throw new InvalidDataException("The authenticated update packet was rejected.");
 #if DEBUG
-                if (AuditIpcMode) {
-                    AuditWrite("ack-sent=1");
-                    AuditWrite("ack-transport=" + (readyDelivered ? "1" : "0"));
-                    AuditWrite("ack-accepted=" + (readyAccepted ? "1" : "0"));
-                    if (AuditScenario.Equals("cancel", StringComparison.OrdinalIgnoreCase)) {
-                        BeginInvoke((Action)(() => Program.CancelToken.Cancel()));
-                    }
-                }
+            if (AuditIpcMode) {
+                AuditWrite("accepted=1");
+                AuditWrite("pipe-protocol=1");
+                AuditWrite($"target={UpdateData.FileName}");
+                AuditWrite($"version={UpdateData.NewVersion}");
+                AuditWrite($"hash={UpdateData.UpdateHash}");
+                AuditWrite($"app-pid={ApplicationData.ProcessID}");
+                AuditWrite($"updater-pid={Process.GetCurrentProcess().Id}");
+                AuditWrite($"ptr-size={IntPtr.Size}");
+                AuditWrite($"update-size={Marshal.SizeOf<UpdateData>()}");
+                AuditWrite($"copydata-size={Marshal.SizeOf<CopyDataStruct>()}");
+            }
 #endif
-                m.Result = IntPtr.Zero;
-            } break;
-            default: base.WndProc(ref m); break;
+            await LocalPipe.WriteByteAsync(pipe, 1, deadline.Token);
+            if (await LocalPipe.ReadByteAsync(pipe, deadline.Token) != 1 ||
+                !LocalPipe.IsExpectedPeer(pipe, ProgramProcess, server: false))
+                throw new InvalidOperationException("The parent did not authorize updater READY.");
+            await LocalPipe.WriteByteAsync(pipe, 1, deadline.Token);
+            UpdateReadyAcknowledged = true;
+#if DEBUG
+            if (AuditIpcMode) {
+                AuditWrite("ack-sent=1");
+                AuditWrite("ack-transport=1");
+                AuditWrite("ack-accepted=1");
+                if (AuditScenario.Equals("cancel", StringComparison.OrdinalIgnoreCase))
+                    BeginInvoke((Action)(() => Program.CancelToken.Cancel()));
+            }
+#endif
+        }
+        catch (Exception ex) when (deadline.IsCancellationRequested) {
+            cancellation.ThrowIfCancellationRequested();
+            throw new TimeoutException("The authenticated updater exchange timed out.", ex);
         }
     }
 
@@ -548,28 +546,10 @@ internal partial class frmUpdater : Form {
         try {
             Program.CancelToken.Token.ThrowIfCancellationRequested();
 
-            // A transport-delivered WM_UPDATEDATAREQUEST is not proof that the
-            // parent accepted the updater's identity. The parent can reject it
-            // while its newly launched child PID has not yet been published.
-            // Only receiving and validating WM_COPYDATA sets UpdateDataAccepted.
-            // Retry that transient rejection with a strict overall deadline.
-            Stopwatch requestTimer = Stopwatch.StartNew();
-            while (!UpdateDataAccepted) {
-                Program.CancelToken.Token.ThrowIfCancellationRequested();
-                if (ProgramProcess.HasExited) {
+            if (!UpdateDataAccepted) {
+                if (ProgramProcess.HasExited)
                     throw new InvalidOperationException("The application exited before accepting updater data.");
-                }
-                _ = CopyData.TrySendMessageReentrant(
-                    ApplicationData.MessageHandle,
-                    CopyData.WM_UPDATEDATAREQUEST,
-                    this.Handle,
-                    0,
-                    ParentMessageTimeoutMilliseconds);
-                if (UpdateDataAccepted) break;
-                if (requestTimer.ElapsedMilliseconds >= 2000) {
-                    throw new TimeoutException("The main application did not authenticate the updater request within 2 seconds.");
-                }
-                await Task.Delay(100, Program.CancelToken.Token);
+                await AuthenticateParentAsync(Program.CancelToken.Token);
             }
             if (!UpdateReadyAcknowledged) {
                 throw new InvalidOperationException(

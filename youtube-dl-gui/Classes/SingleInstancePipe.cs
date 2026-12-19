@@ -5,11 +5,11 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
+using static youtube_dl_gui_shared.LocalPipe;
 
 // Only the pipe's kernel-reported peer can submit a command. Window messages
 // carry no authenticated sender identity, even when their wParam is an HWND.
@@ -39,25 +39,10 @@ internal sealed class SingleInstancePipe : IDisposable {
         worker = Task.Run(() => ListenAsync(stop.Token));
     }
 
-    private static PipeSecurity CreateSecurity() {
-        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
-        PipeSecurity security = new();
-        security.SetAccessRuleProtection(true, false);
-        // Refuse network-logon tokens even if the same account can authenticate
-        // to a remote SMB named pipe. Local process IDs are the trust boundary.
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
-            PipeAccessRights.FullControl, AccessControlType.Deny));
-        security.AddAccessRule(new PipeAccessRule(identity.User!, PipeAccessRights.FullControl, AccessControlType.Allow));
-        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-            PipeAccessRights.FullControl, AccessControlType.Allow));
-        return security;
-    }
-
     private async Task ListenAsync(CancellationToken cancellation) {
         while (!cancellation.IsCancellationRequested) {
             try {
-                using NamedPipeServerStream pipe = new(pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 4096, 4096, CreateSecurity());
+                using NamedPipeServerStream pipe = CreateServer(pipeName);
                 using CancellationTokenRegistration shutdown = cancellation.Register(() => pipe.Dispose());
                 await pipe.WaitForConnectionAsync(cancellation).ConfigureAwait(false);
                 using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -131,15 +116,6 @@ internal sealed class SingleInstancePipe : IDisposable {
         }
     }
 
-    private static async Task ReadExactlyAsync(Stream stream, byte[] bytes, CancellationToken cancellation) {
-        int offset = 0;
-        while (offset < bytes.Length) {
-            int count = await stream.ReadAsync(bytes, offset, bytes.Length - offset, cancellation).ConfigureAwait(false);
-            if (count == 0) throw new EndOfStreamException();
-            offset += count;
-        }
-    }
-
     private static Process? OpenPeer(uint pid, string expectedImage) {
         if (pid == 0 || pid > int.MaxValue) return null;
         Process? peer = null;
@@ -200,10 +176,6 @@ internal sealed class SingleInstancePipe : IDisposable {
         }, TaskScheduler.Default);
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint pid);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder image, ref int size);
     [DllImport("advapi32.dll", SetLastError = true)]

@@ -89,7 +89,6 @@ internal static class Program {
     internal static bool UpdaterEnabled { get; private set; } = true;
 #if DEBUG
     internal static bool AuditUpdaterIpcMode { get; private set; }
-    internal static int AuditUpdaterRejectedRequests;
     internal static string AuditUpdaterIpcScenario => Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_SCENARIO") ?? string.Empty;
     internal static void WriteAuditUpdaterIpcResult(string Value) {
         string? PathValue = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_MAIN_RESULT");
@@ -243,6 +242,8 @@ internal static class Program {
         WriteAuditUpdaterIpcResult("message-handler-created=1");
         QueueHandler.Shown += (_, _) => {
             WriteAuditUpdaterIpcResult("message-loop-shown=1");
+            WriteAuditUpdaterIpcResult($"app-window={QueueHandler.Handle}");
+            WriteAuditUpdaterIpcResult("pipe-protocol=1");
             try {
                 int UpdaterProcessId = Updater.BeginAuditUpdate(Hash, UpdaterPath);
                 WriteAuditUpdaterIpcResult($"updater-pid={UpdaterProcessId}");
@@ -854,7 +855,8 @@ internal static class Program {
         MainForm?.Dispose();
     }
 
-    internal static nint GetMessagesHandle() => QueueHandler.Handle;
+    internal static bool CanAuthorizeUpdateShutdown() =>
+        QueueHandler is not null && QueueHandler.IsHandleCreated && !QueueHandler.IsDisposed && !QueueHandler.InvokeRequired;
 
     internal static void SetTls() {
         try { //try TLS 1.3

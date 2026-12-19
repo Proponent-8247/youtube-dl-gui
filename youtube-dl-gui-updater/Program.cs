@@ -51,19 +51,24 @@ static class Program {
         Language.LoadLanguage(string.IsNullOrWhiteSpace(LanguageFile) ? null : Path.Combine(ApplicationPath, "lang", LanguageFile));
 #endif
 
-        nint Handle = 0;
+        string? PipeName = null;
         int ProcessID = 0;
+        bool coupled = args.Any(arg => arg.Equals("-pid", StringComparison.OrdinalIgnoreCase)
+            || arg.Equals("-pipe", StringComparison.OrdinalIgnoreCase)
+            || arg.Equals("-hwnd", StringComparison.OrdinalIgnoreCase));
         if (args.Length > 0) {
             bool BreakLoop = false;
             for (int i = 0; i < args.Length; i++) {
                 switch (args[i].ToLowerInvariant()) {
-                    case "-hwnd": {
+                    case "-hwnd":
+                        // Legacy parent-coupled window messages are no longer trusted.
+                        return 1;
+                    case "-pipe": {
                         if (++i >= args.Length) {
                             BreakLoop = true;
                             break;
                         }
-                        if (long.TryParse(args[i], out long hwnd))
-                            Handle = (nint)hwnd;
+                        PipeName = args[i];
                     }
                     break;
                     case "-pid": {
@@ -87,8 +92,9 @@ static class Program {
         DownloadClient = new();
         CancelToken = new();
 
-        if (Handle != 0 && ProcessID != 0) {
-            ApplicationData = new(Handle, ProcessID);
+        if (coupled) {
+            if (ProcessID <= 0 || !LocalPipe.IsUpdateName(PipeName)) return 1;
+            ApplicationData = new(PipeName!, ProcessID);
         }
 
 #if DEBUG

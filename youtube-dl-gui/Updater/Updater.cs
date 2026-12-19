@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Pipes;
 using System.Net;
 using System.Security.Cryptography;
 using System.Threading;
@@ -35,10 +36,7 @@ internal static class Updater {
     private static CancellationTokenSource UpdateToken = new();
 
     #region Properties
-    internal static int ExpectedUpdaterProcessId { get; set; }
-    internal static bool IsExpectedUpdaterProcess(int ProcessId) =>
-        ProcessId > 0 && ProcessId == ExpectedUpdaterProcessId;
-    internal static void ClearExpectedUpdaterProcess() => ExpectedUpdaterProcessId = 0;
+    private static int ApplicationUpdaterRunning;
 
     /// <summary>
     /// Represents the very last checked repository release.
@@ -397,41 +395,98 @@ internal static class Updater {
             Version = new murrty.updater.Version(9, 8, 7, 6),
             IsNewerVersion = true
         };
-        ExpectedUpdaterProcessId = 0;
-        using Process CurrentProcess = Process.GetCurrentProcess();
-        using Process AuditUpdater = new() {
-            StartInfo = new() {
-                Arguments = $"-pid {CurrentProcess.Id} -hwnd {Program.GetMessagesHandle()}",
-                FileName = Path.GetFullPath(UpdaterPath),
-                WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(UpdaterPath)) ?? Environment.CurrentDirectory,
-                UseShellExecute = false
-            }
-        };
-        if (!AuditUpdater.Start()) throw new InvalidOperationException("Audit updater process did not start.");
-        // DEBUG acceptance fixture for PAR-10-003: the updater may send an
-        // application-rejected WM_UPDATEDATAREQUEST before the parent publishes
-        // its PID. Pump the actual message queue to reproduce that interleaving.
-        string? delayText = Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_DELAY_IDENTITY_MS");
-        if (int.TryParse(delayText, out int delayMs) && delayMs is > 0 and <= 5000) {
-            int before = Program.AuditUpdaterRejectedRequests;
-            Stopwatch delay = Stopwatch.StartNew();
-            while (delay.ElapsedMilliseconds < delayMs) {
-                // Let the child send a request while this PID is still unknown.
-                // Release the gate on the ACTUAL rejection, not after a fixed
-                // scheduler-dependent wait that could hang a slower x86 fixture.
-                Application.DoEvents();
-                if (Program.AuditUpdaterRejectedRequests > before) break;
-                Thread.Sleep(10);
-            }
-        }
-        ExpectedUpdaterProcessId = AuditUpdater.Id;
-        return AuditUpdater.Id;
+        return LaunchUpdater(Path.GetFullPath(UpdaterPath), new UpdateData(
+            AppDomain.CurrentDomain.FriendlyName, LastChecked.Version, LastChecked.ExecutableHash!));
     }
 #endif
 
+    private static int LaunchUpdater(string path, UpdateData data) {
+        if (Interlocked.CompareExchange(ref ApplicationUpdaterRunning, 1, 0) != 0)
+            throw new InvalidOperationException("An application update is already running.");
+        NamedPipeServerStream? pipe = null;
+        Process? child = null;
+        bool transferred = false;
+        try {
+            string name = LocalPipe.NewUpdateName();
+            pipe = LocalPipe.CreateServer(name);
+            using Process current = Process.GetCurrentProcess();
+            child = new Process {
+                StartInfo = new ProcessStartInfo {
+                    Arguments = $"-pid {current.Id} -pipe {name}",
+                    FileName = path,
+                    WorkingDirectory = Path.GetDirectoryName(path) ?? Environment.CurrentDirectory,
+                    UseShellExecute = false,
+                }
+            };
+            if (!child.Start()) throw new InvalidOperationException("Updater process did not start.");
+            _ = child.Handle;
+            int pid = child.Id;
+            Program.BeginBackgroundAction();
+            transferred = true;
+            _ = CompleteUpdaterHandshakeAsync(pipe, child, data);
+            return pid;
+        }
+        finally {
+            if (!transferred) {
+                pipe?.Dispose();
+                child?.Dispose();
+                Interlocked.Exchange(ref ApplicationUpdaterRunning, 0);
+            }
+        }
+    }
+
+    private static async Task CompleteUpdaterHandshakeAsync(NamedPipeServerStream pipe, Process child, UpdateData data) {
+        bool approved = false;
+        try {
+            using (pipe)
+            using (child)
+            using (CancellationTokenSource deadline = new(LocalPipe.UpdateTimeoutMilliseconds))
+            using (CancellationTokenRegistration abort = deadline.Token.Register(() => pipe.Dispose())) {
+#if DEBUG
+                if (Program.AuditUpdaterIpcMode &&
+                    int.TryParse(Environment.GetEnvironmentVariable("YTDL_AUDIT_IPC_DELAY_IDENTITY_MS"), out int delay) &&
+                    delay is > 0 and <= 5000) {
+                    await Task.Delay(delay, deadline.Token);
+                    Program.WriteAuditUpdaterIpcResult("identity-delay-complete=1");
+                }
+#endif
+                while (true) {
+                    await pipe.WaitForConnectionAsync(deadline.Token);
+                    if (LocalPipe.IsExpectedPeer(pipe, child, server: true)) break;
+                    pipe.Disconnect();
+#if DEBUG
+                    if (Program.AuditUpdaterIpcMode) Program.WriteAuditUpdaterIpcResult("foreign-peer-rejected=1");
+#endif
+                    if (child.HasExited) throw new InvalidOperationException("Updater exited before authenticating.");
+                }
+#if DEBUG
+                if (Program.AuditUpdaterIpcMode) Program.WriteAuditUpdaterIpcResult("pipe-peer-verified=1");
+#endif
+                await LocalPipe.WriteUpdateAsync(pipe, data, deadline.Token);
+                if (await LocalPipe.ReadByteAsync(pipe, deadline.Token) != 1 ||
+                    !LocalPipe.IsExpectedPeer(pipe, child, server: true) || !Program.CanAuthorizeUpdateShutdown())
+                    throw new InvalidOperationException("Updater READY was not authenticated.");
+                await LocalPipe.WriteByteAsync(pipe, 1, deadline.Token);
+                // Wait for receipt of the authorization before closing the
+                // parent or disposing its end of the pipe.
+                if (await LocalPipe.ReadByteAsync(pipe, deadline.Token) != 1)
+                    throw new InvalidDataException("Updater did not confirm shutdown authorization.");
+                approved = true;
+                Program.KillForUpdate();
+            }
+        }
+        catch (Exception ex) {
+            Log.Write("Application updater handshake failed: " + ex.Message);
+        }
+        finally {
+            if (!approved) Interlocked.Exchange(ref ApplicationUpdaterRunning, 0);
+            Program.EndBackgroundAction();
+        }
+    }
+
     private static void BeginUpdate() {
-        ExpectedUpdaterProcessId = 0;
-        if (LastChecked?.ExecutableHash.IsNullEmptyWhitespace() != false) {
+        if (Volatile.Read(ref ApplicationUpdaterRunning) != 0) return;
+        if (LastChecked?.ExecutableHash is not string hash || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) {
             Log.MessageBox("The selected release does not include a valid executable SHA-256 hash. The update cannot continue.");
             return;
         }
@@ -465,18 +520,11 @@ internal static class Updater {
             return;
         }
 
-        using Process CurrentProcess = Process.GetCurrentProcess();
-        int ProcessId = CurrentProcess.Id;
-        using Process Updater = new() {
-            StartInfo = new() {
-                Arguments = $"-pid {ProcessId} -hwnd {Program.GetMessagesHandle()}",
-                FileName = UpdaterPath,
-                WorkingDirectory = Environment.CurrentDirectory
-            }
-        };
-        Log.Write($"Using the pid {ProcessId} with hwnd {Program.GetMessagesHandle()}");
-        if (Updater.Start()) {
-            ExpectedUpdaterProcessId = Updater.Id;
+        try {
+            LaunchUpdater(UpdaterPath, new UpdateData(AppDomain.CurrentDomain.FriendlyName, LastChecked.Version, hash));
+        }
+        catch (Exception ex) {
+            Log.MessageBox("The application updater could not start: " + ex.Message);
         }
     }
 

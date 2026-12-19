@@ -95,12 +95,35 @@ internal sealed class YoutubeDlData {
 
         if (!RetrievedData.IsNullEmptyWhitespace()) {
             Log.Write($"Finished downloading info for \"{Log.RedactDiagnosticValue(URL)}\", deserializing the data.");
-            YoutubeDlData? Data = RetrievedData.JsonDeserialize<YoutubeDlData>();
-            if (Data is null) {
+            Cancellation.ThrowIfCancellationRequested();
+            try {
+                // Consume the entire provider document, not just its first value.
+                using var reader = System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(
+                    System.Text.Encoding.UTF8.GetBytes(RetrievedData),
+                    System.Xml.XmlDictionaryReaderQuotas.Max);
+                var serializer = new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(YoutubeDlData),
+                    new System.Runtime.Serialization.Json.DataContractJsonSerializerSettings {
+                        UseSimpleDictionaryFormat = true,
+                        SerializeReadOnlyTypes = false
+                    });
+                YoutubeDlData? Data = (YoutubeDlData?)serializer.ReadObject(reader);
+                if (reader.MoveToContent() != System.Xml.XmlNodeType.None)
+                    throw new SerializationException("Unexpected trailing provider metadata.");
+                Cancellation.ThrowIfCancellationRequested();
+                if (Data is null) return null;
+                Data.URL = URL;
+                return Data;
+            }
+            catch (SerializationException) {
+                Cancellation.ThrowIfCancellationRequested();
+                Log.Write("Provider returned invalid metadata JSON.");
                 return null;
             }
-            Data.URL = URL;
-            return Data;
+            catch (System.Xml.XmlException) {
+                Cancellation.ThrowIfCancellationRequested();
+                Log.Write("Provider returned invalid metadata JSON.");
+                return null;
+            }
         }
 
         return null;

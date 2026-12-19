@@ -170,7 +170,11 @@ internal static partial class AuditRegression {
                     Thread.Sleep(25);
                 }
             }
-            Console.Write("{}");
+            if (mode == "metadata-truncated") Console.Write("{\"title\":\"incomplete");
+            else if (mode == "metadata-plain") Console.Write("provider error");
+            else if (mode == "metadata-trailing") Console.Write("{\"title\":\"fixture\"}garbage");
+            else if (mode == "metadata-valid") Console.Write("{\"title\":\"fixture\"}\r\n");
+            else if (mode != "metadata-empty") Console.Write("{}");
             return 0;
         }
         if (args.Length > 0 && args[0] == "--echo") {

@@ -77,7 +77,53 @@ internal static partial class AuditRegression {
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", null);
         }
     }
+    private static void ProviderMetadataFailureIsControlled() {
+        Type type = T("youtube_dl_gui.YoutubeDlData"), verification = T("youtube_dl_gui.Verification");
+        object oldPath = verification.GetProperty("YoutubeDlPath", All).GetValue(null, null);
+        string oldMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
+        string oldPid = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
+        string file = Path.Combine(Environment.CurrentDirectory, "metadata-" + Guid.NewGuid().ToString("N") + ".pid");
+        string url = "https://example.invalid/video";
+        try {
+            Set(verification, null, "YoutubeDlPath", Self);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", file);
+            foreach (string entrypoint in new[] { "GenerateData", "GeneratePlaylist" }) {
+                foreach (string mode in new[] { "metadata-truncated", "metadata-plain", "metadata-trailing", "metadata-valid", "metadata-empty" }) {
+                    File.Delete(file);
+                    Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", mode);
+                    object[] args = { url, null, CancellationToken.None, null };
+                    object data = Call(type, null, entrypoint, args);
+                    AssertGone(file);
+                    if (mode == "metadata-valid") {
+                        Require(data != null, "Valid provider JSON was rejected");
+                        Equal("fixture", Get(data, "Title"));
+                        Equal(url, Get(data, "URL"));
+                    } else {
+                        Equal(null, data);
+                        if (mode == "metadata-empty") Equal(null, args[3]);
+                        else Require(!string.IsNullOrEmpty((string)args[3]), "Raw provider diagnostics were lost");
+                    }
+                }
+                File.Delete(file);
+                Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "hang");
+                using (var cancellation = new CancellationTokenSource()) {
+                    cancellation.CancelAfter(750);
+                    Throws<OperationCanceledException>(() => Call(type, null, entrypoint, url, null, cancellation.Token, null));
+                    AssertGone(file);
+                }
+            }
+        }
+        finally {
+            KillFixture(file);
+            File.Delete(file);
+            Set(verification, null, "YoutubeDlPath", oldPath);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", oldMode);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", oldPid);
+        }
+    }
+
     static partial void RunProcessTests() {
+        Test("METADATA.ProviderJsonFailureIsControlled", ProviderMetadataFailureIsControlled);
         // This console harness has no WinForms message pump. Keep probe logging from
         // synchronously dispatching to the hidden global log form on the test thread.
         Call(T("murrty.logging.Log"), null, "DisableLogging");

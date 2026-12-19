@@ -157,6 +157,8 @@ internal static partial class AuditRegression {
             return RunUpdaterFatalChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--conversion-guard-child")
             return RunExtendedConverterGuardChild(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--settings-transaction-child")
+            return RunSettingsTransactionChild(args[1], args[2]);
         if (args.Length == 4 && args[0] == "--private-state-child")
             return RunPrivateStateChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--session-quota-child")

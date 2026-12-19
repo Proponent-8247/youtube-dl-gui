@@ -1017,7 +1017,76 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static int RunSettingsTransactionChild(string assembly, string mode) {
+        try {
+            App = Assembly.LoadFrom(assembly);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type general = T("youtube_dl_gui.General"), downloads = T("youtube_dl_gui.Downloads");
+            Type errors = T("youtube_dl_gui.Errors");
+            bool expected = mode == "read";
+            Equal(expected, general.GetProperty("ClearURLOnDownload", All).GetValue(null, null));
+            Equal(expected ? "127.0.0.1" : "old proxy", downloads.GetProperty("ProxyIP", All).GetValue(null, null));
+            Equal(expected, errors.GetProperty("detailedErrors", All).GetValue(null, null));
+            if (expected) return 0;
+
+            byte[] before = File.ReadAllBytes("youtube-dl-gui.ini");
+            string warning = null;
+            Func<string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> prompt = (message, title, buttons, icon) => {
+                warning = title + ": " + message;
+                return DialogResult.OK;
+            };
+            using (Form form = (Form)New("youtube_dl_gui.frmSettings", prompt, (Func<Form, DialogResult>)(x => DialogResult.Cancel))) {
+                Type type = form.GetType();
+                Call(type, form, "frmSettings_Load", form, EventArgs.Empty);
+                ((CheckBox)Field(form, "chkSettingsGeneralClearUrlOnDownload")).Checked = true;
+                ((CheckBox)Field(form, "chkSettingsErrorsShowDetailedErrors")).Checked = true;
+                var proxy = (Control)Field(form, "txtSettingsDownloadsProxyIp");
+                proxy.Text = new string('x', 32768);
+                Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                Require(!form.IsDisposed, "Failed transaction claimed success");
+                Require(warning != null && warning.Contains("Settings not saved"), "Save failure not reported");
+                Require(File.ReadAllBytes("youtube-dl-gui.ini").SequenceEqual(before), "Partial staged settings reached the real INI");
+                Equal(false, general.GetProperty("ClearURLOnDownload", All).GetValue(null, null));
+                Equal("old proxy", downloads.GetProperty("ProxyIP", All).GetValue(null, null));
+                Equal(false, errors.GetProperty("detailedErrors", All).GetValue(null, null));
+                Equal(0, Directory.GetFiles(Environment.CurrentDirectory, "*.settings.ini*").Length);
+
+                proxy.Text = "127.0.0.1";
+                warning = null;
+                Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                Require(form.IsDisposed, "Valid Settings retry did not complete");
+                Equal(null, warning);
+                Equal(true, general.GetProperty("ClearURLOnDownload", All).GetValue(null, null));
+                Equal("127.0.0.1", downloads.GetProperty("ProxyIP", All).GetValue(null, null));
+                Equal(true, errors.GetProperty("detailedErrors", All).GetValue(null, null));
+                Equal(0, Directory.GetFiles(Environment.CurrentDirectory, "*.settings.ini*").Length);
+            }
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 9; }
+    }
+
+    private static void SettingsSaveIsAtomicAcrossRestart() {
+        string root = Path.Combine(Path.GetTempPath(), "settings-transaction-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
+                "[General]\r\nClearURLOnDownload=False\r\nSaveCustomArgs=0\r\n[Downloads]\r\nProxyIP=old proxy\r\n[Errors]\r\ndetailedErrors=False\r\n[DownloadHistory]\r\nEnabled=False\r\nEverEnabled=False\r\n");
+            foreach (string mode in new[] { "write", "read" }) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--settings-transaction-child " + Escape(App.Location) + " " + mode) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
+                })) {
+                    Require(WaitForHarnessChild(child, 15000), "Settings transaction child hung");
+                    Equal(0, child.ExitCode);
+                }
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static void RunRepairWave8Tests() {
+        Test("CONFIG.SettingsSaveIsAtomicAcrossRestart", SettingsSaveIsAtomicAcrossRestart);
         Test("CURRENT_O016.ConfigWriteFailureCanRetry", FailedConfigWriteDoesNotPoisonCache);
         Test("CONFIG.PresetHistorySurvivesRestartAndTraySelection", PresetHistorySurvivesRestartAndTraySelection);
         Test("CONFIG.FailedOrChangedPresetFilesSurviveActualMainClose", FailedOrChangedPresetFilesSurviveActualMainClose);

@@ -4472,7 +4472,7 @@ internal static partial class AuditRegression {
                 Equal("unsaved-%(id)s.%(ext)s", schema.Text);
                 schema.Text = "%(title)s-%(id)s.%(ext)s";
                 provider.SelectedIndex = incompatible;
-                Equal(incompatible, fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null));
+                Equal(original, fixture.Downloads.GetProperty("YtdlType", All).GetValue(null, null));
                 Call(historyButton.GetType(), historyButton, "OnClick", EventArgs.Empty);
                 Equal(1, childOpens);
                 Require(prompts.Last().Contains("Save provider selection first"), "Transient provider warning not shown");
@@ -4527,7 +4527,7 @@ internal static partial class AuditRegression {
         Require(methodStart >= 0 && methodEnd > methodStart, "Could not inspect the Download History Settings button integration");
         string buttonSource = settingsSource.Substring(methodStart, methodEnd - methodStart);
 
-        int transientProviderGuard = buttonSource.IndexOf("Downloads.YtdlType != YtdlType_Last", StringComparison.Ordinal);
+        int transientProviderGuard = buttonSource.IndexOf("cbSettingsDownloadsUpdatingYtdlType.SelectedIndex != Downloads.YtdlType", StringComparison.Ordinal);
         int childDialog = buttonSource.IndexOf("using frmDownloadHistory history = new()", StringComparison.Ordinal);
         Require(transientProviderGuard >= 0 && childDialog > transientProviderGuard,
             "Download History can still open against a transient provider selection that parent Settings Cancel may roll back");

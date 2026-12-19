@@ -16,9 +16,105 @@ internal static class IniProvider {
     private const int MaxReadCapacity = MaxLineCharacters + 2;
     public static readonly string IniPath = Environment.CurrentDirectory + "\\youtube-dl-gui.ini";
 
-    private static void ValidateProfileLines() {
+    private static readonly object ProfileSync = new();
+    [ThreadStatic] private static string? SettingsStage;
+    [ThreadStatic] private static Stack<Action>? SettingsUndo;
+    [ThreadStatic] private static bool RollingBackSettings;
+    internal static bool SettingsTransactionActive => SettingsStage is not null;
+
+    internal static void SetSetting<T>(T previous, Action<T> assign, T value) {
+        if (SettingsUndo is null) throw new InvalidOperationException("No active Settings transaction.");
+        if (EqualityComparer<T>.Default.Equals(previous, value)) return;
+        SettingsUndo.Push(() => assign(previous));
+        assign(value);
+    }
+
+    internal static void CommitSettings(Action apply) {
+        lock (ProfileSync) {
+            if (SettingsTransactionActive) throw new InvalidOperationException("Nested Settings transaction.");
+            string stage = Path.Combine(Path.GetDirectoryName(IniPath)!, Guid.NewGuid().ToString("N") + ".settings.ini");
+            string backup = stage + ".preserved";
+            bool ownsStage = false, published = false;
+            using FileStream? original = File.Exists(IniPath) ?
+                new FileStream(IniPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null;
+            NativeMethods.NativeFileInfo identity = default;
+            if (original is not null) {
+                identity = NativeMethods.GetFileIdentity(original);
+                if (identity.LinkCount != 1 || (File.GetAttributes(IniPath) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Settings will not replace a linked INI file.");
+            }
+            try {
+                using (FileStream output = new(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    ownsStage = true;
+                    original?.CopyTo(output);
+                    output.Flush(true);
+                }
+                if (original is not null) File.SetAccessControl(stage, File.GetAccessControl(IniPath));
+                SettingsStage = stage;
+                SettingsUndo = new();
+                apply();
+                if (SettingsUndo.Count == 0) return;
+                ValidateProfileLines(stage);
+                using (FileStream output = new(stage, FileMode.Open, FileAccess.Write, FileShare.Read))
+                    output.Flush(true);
+                if (original is null) File.Move(stage, IniPath);
+                else {
+                    using (FileStream current = new(IniPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)) {
+                        if (!NativeMethods.SamePhysicalFile(NativeMethods.GetFileIdentity(current), identity))
+                            throw new IOException("The INI was replaced during Settings save.");
+                    }
+                    if (File.Exists(backup) || Directory.Exists(backup))
+                        throw new IOException("Settings preservation filename is occupied.");
+                    File.Replace(stage, IniPath, backup);
+                }
+                published = true;
+                ownsStage = false;
+                // Keep the actual displaced file if another writer raced the
+                // last identity check, rather than deleting unknown bytes.
+                if (File.Exists(backup)) {
+                    try {
+                        bool same;
+                        using (FileStream displaced = new(backup, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                            same = NativeMethods.SamePhysicalFile(NativeMethods.GetFileIdentity(displaced), identity);
+                        if (same) File.Delete(backup);
+                        else Log.Write("A concurrent INI replacement was preserved at " + backup);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                        Log.Write("Previous INI retained at " + backup);
+                    }
+                }
+            }
+            catch {
+                if (!published) {
+                    if (File.Exists(backup) && !File.Exists(IniPath)) {
+                        try { File.Move(backup, IniPath); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                            Log.Write("Previous INI requires recovery from " + backup);
+                        }
+                    }
+                    RollingBackSettings = true;
+                    if (SettingsUndo is not null)
+                        while (SettingsUndo.Count != 0) SettingsUndo.Pop()();
+                }
+                throw;
+            }
+            finally {
+                RollingBackSettings = false;
+                SettingsUndo = null;
+                SettingsStage = null;
+                if (ownsStage) {
+                    try { File.Delete(stage); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+                        Log.Write("Could not remove settings staging file: " + stage);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void ValidateProfileLines(string path) {
         try {
-            using FileStream file = new(IniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (file.Length <= MaxLineCharacters) return;
             using StreamReader reader = new(file, Encoding.Default, true);
             char[] buffer = new char[4096];
@@ -37,12 +133,18 @@ internal static class IniProvider {
     }
 
     private static bool InternalKeyExists(string Key, [NotNullWhen(true)] out string? Value, string? Section = null) {
-        // Validate preexisting/manual INIs too: their native read could wrap.
-        ValidateProfileLines();
+        lock (ProfileSync) {
+            return ReadKeyLocked(Key, out Value, Section);
+        }
+    }
+
+    private static bool ReadKeyLocked(string Key, [NotNullWhen(true)] out string? Value, string? Section) {
+        string path = SettingsStage ?? IniPath;
+        ValidateProfileLines(path);
         int capacity = 1024;
         while (true) {
             StringBuilder readValue = new(capacity);
-            int count = NativeMethods.GetPrivateProfileString(Section ?? Language.ApplicationName, Key, EmptyString, readValue, capacity, IniPath);
+            int count = NativeMethods.GetPrivateProfileString(Section ?? Language.ApplicationName, Key, EmptyString, readValue, capacity, path);
             if (count < capacity - 1) {
                 Value = readValue.ToString();
                 break;
@@ -55,11 +157,13 @@ internal static class IniProvider {
         return Value is not null;
     }
     private static void InternalWriteString(string Key, string? Value, string? Section = null) {
-        // Null retains WritePrivateProfileString's existing delete-key semantics.
-        if (Value is not null && Value.Length > MaxLineCharacters - Key.Length - 1)
-            throw new IOException($"INI key {Key} exceeds the supported line length of {MaxLineCharacters} characters.");
-        if (NativeMethods.WritePrivateProfileString(Section ?? Language.ApplicationName, Key, Value, IniPath) == 0) {
-            throw new System.IO.IOException($"Unable to write INI key {Key} to {IniPath}.");
+        lock (ProfileSync) {
+            if (RollingBackSettings) return;
+            if (Value is not null && Value.Length > MaxLineCharacters - Key.Length - 1)
+                throw new IOException($"INI key {Key} exceeds the supported line length of {MaxLineCharacters} characters.");
+            string path = SettingsStage ?? IniPath;
+            if (NativeMethods.WritePrivateProfileString(Section ?? Language.ApplicationName, Key, Value, path) == 0)
+                throw new IOException($"Unable to write INI key {Key} to {path}.");
         }
     }
 

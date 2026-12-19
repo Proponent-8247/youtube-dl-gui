@@ -5,8 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 public partial class frmSettings : LocalizedForm {
-    // TODO: ytdl type will save every time it changes. Implement a safeguard to prevent oversaving to ini.
-
     #region vars
     private bool LoadingForm;
     private readonly bool ProtocolAvailable;
@@ -17,9 +15,6 @@ public partial class frmSettings : LocalizedForm {
     private bool RefreshYtdl;
     private bool RefreshFFmpeg;
 
-    private bool useYtdlUpdater_Last;
-    private int YtdlType_Last;
-    private bool SettingsSaved;
     private CancellationTokenSource? ProtocolInstallerCancellation;
     private const int ProtocolInstallerTimeoutMilliseconds = 60_000;
     #endregion
@@ -56,7 +51,7 @@ public partial class frmSettings : LocalizedForm {
             TabIndex = 1000
         };
         button.Click += (_, _) => {
-            if (Downloads.YtdlType != YtdlType_Last) {
+            if (cbSettingsDownloadsUpdatingYtdlType.SelectedIndex != Downloads.YtdlType) {
                 HistoryPrompt(
                     "The download provider selection has an unsaved change. Save or cancel/revert the parent Settings dialog before configuring Download History so the provider cannot be rolled back after protection is enabled.",
                     "Save provider selection first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -99,9 +94,6 @@ public partial class frmSettings : LocalizedForm {
     }
     private void frmSettings_FormClosing(object sender, FormClosingEventArgs e) {
         ProtocolInstallerCancellation?.Cancel();
-        if (!SettingsSaved) {
-            RestoreImmediateSettings();
-        }
     }
 
     public override void LoadLanguage() {
@@ -515,8 +507,8 @@ public partial class frmSettings : LocalizedForm {
         txtSettingsDownloadsProxyIp.Text = Downloads.ProxyIP;
         txtSettingsDownloadsProxyPort.Text = Downloads.ProxyPort;
         numSettingsDownloadsFragmentThreads.Value = RestoreSettingValue(numSettingsDownloadsFragmentThreads, Downloads.FragmentThreads);
-        chksettingsDownloadsUseYoutubeDlsUpdater.Checked = useYtdlUpdater_Last = Downloads.useYtdlUpdater;
-        cbSettingsDownloadsUpdatingYtdlType.SelectedIndex = YtdlType_Last = Downloads.YtdlType;
+        chksettingsDownloadsUseYoutubeDlsUpdater.Checked = Downloads.useYtdlUpdater;
+        cbSettingsDownloadsUpdatingYtdlType.SelectedIndex = Downloads.YtdlType;
         chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Checked = Downloads.deleteYtdlOnClose;
         chkSettingsDownloadsSeparateBatchDownloads.Checked = Downloads.SeparateBatchDownloads;
         chkSettingsDownloadsAddDateToBatchDownloadFolders.Checked = Downloads.AddDateToBatchDownloadFolders;
@@ -552,39 +544,44 @@ public partial class frmSettings : LocalizedForm {
         chkSettingsErrorsSuppressErrors.Checked = Errors.suppressErrors;
     }
     private void SaveSettings() {
+        RefreshYtdl = RefreshFFmpeg = false;
+        IniProvider.CommitSettings(SaveSettingsCore);
+    }
+
+    private void SaveSettingsCore() {
         if (General.UseStaticYtdl != chkSettingsGeneralUseStaticYoutubeDl.Checked) {
-            General.UseStaticYtdl = chkSettingsGeneralUseStaticYoutubeDl.Checked;
+            IniProvider.SetSetting(General.UseStaticYtdl, v => General.UseStaticYtdl = v, chkSettingsGeneralUseStaticYoutubeDl.Checked);
             RefreshYtdl = true;
         }
         if (chkSettingsGeneralUseStaticYoutubeDl.Checked && !txtSettingsGeneralYoutubeDlPath.Text.IsNullEmptyWhitespace() && General.ytdlPath != txtSettingsGeneralYoutubeDlPath.Text) {
-            General.ytdlPath = txtSettingsGeneralYoutubeDlPath.Text;
+            IniProvider.SetSetting(General.ytdlPath, v => General.ytdlPath = v, txtSettingsGeneralYoutubeDlPath.Text);
             RefreshYtdl = true;
         }
 
         if (General.UseStaticFFmpeg != chkSettingsGeneralUseStaticFFmpeg.Checked) {
-            General.UseStaticFFmpeg = chkSettingsGeneralUseStaticFFmpeg.Checked;
+            IniProvider.SetSetting(General.UseStaticFFmpeg, v => General.UseStaticFFmpeg = v, chkSettingsGeneralUseStaticFFmpeg.Checked);
             RefreshFFmpeg = true;
         }
         if (chkSettingsGeneralUseStaticFFmpeg.Checked && !txtSettingsGeneralFFmpegPath.Text.IsNullEmptyWhitespace() && General.ffmpegPath != txtSettingsGeneralFFmpegPath.Text) {
-            General.ffmpegPath = txtSettingsGeneralFFmpegPath.Text;
+            IniProvider.SetSetting(General.ffmpegPath, v => General.ffmpegPath = v, txtSettingsGeneralFFmpegPath.Text);
             RefreshFFmpeg = true;
         }
 
-        General.CheckForUpdatesOnLaunch = chkSettingsGeneralCheckForUpdatesOnLaunch.Checked;
-        General.DownloadBetaVersions = chkSettingsGeneralCheckForBetaUpdates.Checked;
-        General.DeleteUpdaterOnStartup = chkSettingsGeneralDeleteUpdaterAfterUpdating.Checked;
-        General.DeleteBackupOnStartup = chkDeleteOldVersionAfterUpdating.Checked;
-        General.HoverOverURLTextBoxToPaste = chkSettingsGeneralHoverOverUrlToPasteClipboard.Checked;
-        General.ClearURLOnDownload = chkSettingsGeneralClearUrlOnDownload.Checked;
-        General.ClearClipboardOnDownload = chkSettingsGeneralClearClipboardOnDownload.Checked;
-        General.AutoUpdateYoutubeDl = chkSettingsGeneralAutoUpdateYoutubeDl.Checked;
+        IniProvider.SetSetting(General.CheckForUpdatesOnLaunch, v => General.CheckForUpdatesOnLaunch = v, chkSettingsGeneralCheckForUpdatesOnLaunch.Checked);
+        IniProvider.SetSetting(General.DownloadBetaVersions, v => General.DownloadBetaVersions = v, chkSettingsGeneralCheckForBetaUpdates.Checked);
+        IniProvider.SetSetting(General.DeleteUpdaterOnStartup, v => General.DeleteUpdaterOnStartup = v, chkSettingsGeneralDeleteUpdaterAfterUpdating.Checked);
+        IniProvider.SetSetting(General.DeleteBackupOnStartup, v => General.DeleteBackupOnStartup = v, chkDeleteOldVersionAfterUpdating.Checked);
+        IniProvider.SetSetting(General.HoverOverURLTextBoxToPaste, v => General.HoverOverURLTextBoxToPaste = v, chkSettingsGeneralHoverOverUrlToPasteClipboard.Checked);
+        IniProvider.SetSetting(General.ClearURLOnDownload, v => General.ClearURLOnDownload = v, chkSettingsGeneralClearUrlOnDownload.Checked);
+        IniProvider.SetSetting(General.ClearClipboardOnDownload, v => General.ClearClipboardOnDownload = v, chkSettingsGeneralClearClipboardOnDownload.Checked);
+        IniProvider.SetSetting(General.AutoUpdateYoutubeDl, v => General.AutoUpdateYoutubeDl = v, chkSettingsGeneralAutoUpdateYoutubeDl.Checked);
 
         // this is hilarious to me
-        General.SaveCustomArgs = 0 switch {
+        IniProvider.SetSetting(General.SaveCustomArgs, v => General.SaveCustomArgs = v, 0 switch {
             _ when rbSettingsGeneralCustomArgumentsSaveAsArgsText.Checked => 1,
             _ when rbSettingsGeneralCustomArgumentsSaveInSettings.Checked => 2,
             _ => 0
-        };
+        });
         //if (rbSettingsGeneralCustomArgumentsSaveAsArgsText.Checked) {
         //    General.SaveCustomArgs = 1;
         //}
@@ -595,96 +592,90 @@ public partial class frmSettings : LocalizedForm {
         //    General.SaveCustomArgs = 0;
         //}
 
-        Downloads.downloadPath = txtSettingsDownloadsSavePath.Text;
-        Downloads.fileNameSchema = txtSettingsDownloadsFileNameSchema.Text;
+        IniProvider.SetSetting(Downloads.downloadPath, v => Downloads.downloadPath = v, txtSettingsDownloadsSavePath.Text);
+        IniProvider.SetSetting(Downloads.fileNameSchema, v => Downloads.fileNameSchema = v, txtSettingsDownloadsFileNameSchema.Text);
         if (!txtSettingsDownloadsFileNameSchema.Items.Contains(txtSettingsDownloadsFileNameSchema.Text)) {
             txtSettingsDownloadsFileNameSchema.Items.Add(txtSettingsDownloadsFileNameSchema.Text);
         }
         string FileNameSchemaHistory = string.Join("|", txtSettingsDownloadsFileNameSchema.Items.Cast<string>());
         if (Saved.FileNameSchemaHistory != FileNameSchemaHistory) {
-            Saved.FileNameSchemaHistory = FileNameSchemaHistory;
+            IniProvider.SetSetting(Saved.FileNameSchemaHistory, v => Saved.FileNameSchemaHistory = v, FileNameSchemaHistory);
         }
-        Downloads.SaveFormatQuality = chkSettingsDownloadsSaveFormatQuality.Checked;
-        Downloads.SaveSubtitles = chkSettingsDownloadsDownloadSubtitles.Checked;
-        Downloads.EmbedSubtitles = chkSettingsDownloadsEmbedSubtitles.Checked;
-        Downloads.SaveVideoInfo = chkSettingsDownloadsSaveVideoInfo.Checked;
-        Downloads.WriteMetadata = chkSettingsDownloadsWriteMetadataToFile.Checked;
-        Downloads.SaveDescription = chkSettingsDownloadsSaveDescription.Checked;
-        Downloads.KeepOriginalFiles = chkSettingsDownloadsKeepOriginalFiles.Checked;
-        Downloads.SaveAnnotations = chkSettingsDownloadsSaveAnnotations.Checked;
-        Downloads.SaveThumbnail = chkSettingsDownloadsSaveThumbnails.Checked;
-        Downloads.EmbedThumbnails = chkSettingsDownloadsEmbedThumbnails.Checked;
-        Downloads.SkipUnavailableFragments = chkSettingsDownloadsSkipUnavailableFragments.Checked;
-        Downloads.AbortOnError = chkSettingsDownloadsAbortOnError.Checked;
-        Downloads.separateDownloads = chkSettingsDownloadsSeparateDownloadsToDifferentFolders.Checked;
-        Downloads.separateIntoWebsiteURL = chkSettingsDownloadsSeparateIntoWebsiteUrl.Checked;
+        IniProvider.SetSetting(Downloads.SaveFormatQuality, v => Downloads.SaveFormatQuality = v, chkSettingsDownloadsSaveFormatQuality.Checked);
+        IniProvider.SetSetting(Downloads.SaveSubtitles, v => Downloads.SaveSubtitles = v, chkSettingsDownloadsDownloadSubtitles.Checked);
+        IniProvider.SetSetting(Downloads.EmbedSubtitles, v => Downloads.EmbedSubtitles = v, chkSettingsDownloadsEmbedSubtitles.Checked);
+        IniProvider.SetSetting(Downloads.SaveVideoInfo, v => Downloads.SaveVideoInfo = v, chkSettingsDownloadsSaveVideoInfo.Checked);
+        IniProvider.SetSetting(Downloads.WriteMetadata, v => Downloads.WriteMetadata = v, chkSettingsDownloadsWriteMetadataToFile.Checked);
+        IniProvider.SetSetting(Downloads.SaveDescription, v => Downloads.SaveDescription = v, chkSettingsDownloadsSaveDescription.Checked);
+        IniProvider.SetSetting(Downloads.KeepOriginalFiles, v => Downloads.KeepOriginalFiles = v, chkSettingsDownloadsKeepOriginalFiles.Checked);
+        IniProvider.SetSetting(Downloads.SaveAnnotations, v => Downloads.SaveAnnotations = v, chkSettingsDownloadsSaveAnnotations.Checked);
+        IniProvider.SetSetting(Downloads.SaveThumbnail, v => Downloads.SaveThumbnail = v, chkSettingsDownloadsSaveThumbnails.Checked);
+        IniProvider.SetSetting(Downloads.EmbedThumbnails, v => Downloads.EmbedThumbnails = v, chkSettingsDownloadsEmbedThumbnails.Checked);
+        IniProvider.SetSetting(Downloads.SkipUnavailableFragments, v => Downloads.SkipUnavailableFragments = v, chkSettingsDownloadsSkipUnavailableFragments.Checked);
+        IniProvider.SetSetting(Downloads.AbortOnError, v => Downloads.AbortOnError = v, chkSettingsDownloadsAbortOnError.Checked);
+        IniProvider.SetSetting(Downloads.separateDownloads, v => Downloads.separateDownloads = v, chkSettingsDownloadsSeparateDownloadsToDifferentFolders.Checked);
+        IniProvider.SetSetting(Downloads.separateIntoWebsiteURL, v => Downloads.separateIntoWebsiteURL = v, chkSettingsDownloadsSeparateIntoWebsiteUrl.Checked);
         if (chkSettingsDownloadsSeparateIntoWebsiteUrl.Checked) {
-            Downloads.SubdomainFolderNames = chkSettingsDownloadsWebsiteSubdomains.Checked;
+            IniProvider.SetSetting(Downloads.SubdomainFolderNames, v => Downloads.SubdomainFolderNames = v, chkSettingsDownloadsWebsiteSubdomains.Checked);
         }
-        Downloads.fixReddit = chkSettingsDownloadsFixVReddIt.Checked;
-        Downloads.PreferFFmpeg = chkSettingsDownloadsPreferFFmpeg.Checked;
-        Downloads.LimitDownloads = chkSettingsDownloadsLimitDownload.Checked;
-        Downloads.DownloadLimit = (int)numSettingsDownloadsLimitDownload.Value;
-        Downloads.DownloadLimitType = cbSettingsDownloadsLimitDownload.SelectedIndex;
-        Downloads.RetryAttempts = (int)numSettingsDownloadsRetryAttempts.Value;
-        Downloads.ForceIPv4 = chkSettingsDownloadsForceIpv4.Checked;
-        Downloads.ForceIPv6 = chkSettingsDownloadsForceIpv6.Checked;
-        Downloads.UseProxy = chkSettingsDownloadsUseProxy.Checked;
-        Downloads.ProxyType = cbSettingsDownloadsProxyType.SelectedIndex;
-        Downloads.ProxyIP = txtSettingsDownloadsProxyIp.Text;
-        Downloads.ProxyPort = txtSettingsDownloadsProxyPort.Text;
-        Downloads.FragmentThreads = (int)numSettingsDownloadsFragmentThreads.Value;
-        Downloads.useYtdlUpdater = chksettingsDownloadsUseYoutubeDlsUpdater.Checked;
-        if (cbSettingsDownloadsUpdatingYtdlType.SelectedIndex != YtdlType_Last) {
+        IniProvider.SetSetting(Downloads.fixReddit, v => Downloads.fixReddit = v, chkSettingsDownloadsFixVReddIt.Checked);
+        IniProvider.SetSetting(Downloads.PreferFFmpeg, v => Downloads.PreferFFmpeg = v, chkSettingsDownloadsPreferFFmpeg.Checked);
+        IniProvider.SetSetting(Downloads.LimitDownloads, v => Downloads.LimitDownloads = v, chkSettingsDownloadsLimitDownload.Checked);
+        IniProvider.SetSetting(Downloads.DownloadLimit, v => Downloads.DownloadLimit = v, (int)numSettingsDownloadsLimitDownload.Value);
+        IniProvider.SetSetting(Downloads.DownloadLimitType, v => Downloads.DownloadLimitType = v, cbSettingsDownloadsLimitDownload.SelectedIndex);
+        IniProvider.SetSetting(Downloads.RetryAttempts, v => Downloads.RetryAttempts = v, (int)numSettingsDownloadsRetryAttempts.Value);
+        IniProvider.SetSetting(Downloads.ForceIPv4, v => Downloads.ForceIPv4 = v, chkSettingsDownloadsForceIpv4.Checked);
+        IniProvider.SetSetting(Downloads.ForceIPv6, v => Downloads.ForceIPv6 = v, chkSettingsDownloadsForceIpv6.Checked);
+        IniProvider.SetSetting(Downloads.UseProxy, v => Downloads.UseProxy = v, chkSettingsDownloadsUseProxy.Checked);
+        IniProvider.SetSetting(Downloads.ProxyType, v => Downloads.ProxyType = v, cbSettingsDownloadsProxyType.SelectedIndex);
+        IniProvider.SetSetting(Downloads.ProxyIP, v => Downloads.ProxyIP = v, txtSettingsDownloadsProxyIp.Text);
+        IniProvider.SetSetting(Downloads.ProxyPort, v => Downloads.ProxyPort = v, txtSettingsDownloadsProxyPort.Text);
+        IniProvider.SetSetting(Downloads.FragmentThreads, v => Downloads.FragmentThreads = v, (int)numSettingsDownloadsFragmentThreads.Value);
+        IniProvider.SetSetting(Downloads.useYtdlUpdater, v => Downloads.useYtdlUpdater = v, chksettingsDownloadsUseYoutubeDlsUpdater.Checked);
+        if (cbSettingsDownloadsUpdatingYtdlType.SelectedIndex != Downloads.YtdlType) {
             RefreshYtdl = true;
         }
-        Downloads.YtdlType = cbSettingsDownloadsUpdatingYtdlType.SelectedIndex;
-        Downloads.deleteYtdlOnClose = chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Checked;
-        Downloads.SeparateBatchDownloads = chkSettingsDownloadsSeparateBatchDownloads.Checked;
-        Downloads.AddDateToBatchDownloadFolders = chkSettingsDownloadsAddDateToBatchDownloadFolders.Checked;
-        Downloads.ExtendedDownloaderPreferExtendedForm = chkExtendedPreferExtendedDialog.Checked;
-        Downloads.ExtendedDownloaderAutoDownloadThumbnail = chkExtendedAutomaticallyDownloadThumbnail.Checked;
-        Downloads.ExtendedDownloaderIncludeCustomArguments = chkExtendedIncludeCustomArguments.Checked;
+        IniProvider.SetSetting(Downloads.YtdlType, v => Downloads.YtdlType = v, cbSettingsDownloadsUpdatingYtdlType.SelectedIndex);
+        IniProvider.SetSetting(Downloads.deleteYtdlOnClose, v => Downloads.deleteYtdlOnClose = v, chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Checked);
+        IniProvider.SetSetting(Downloads.SeparateBatchDownloads, v => Downloads.SeparateBatchDownloads = v, chkSettingsDownloadsSeparateBatchDownloads.Checked);
+        IniProvider.SetSetting(Downloads.AddDateToBatchDownloadFolders, v => Downloads.AddDateToBatchDownloadFolders = v, chkSettingsDownloadsAddDateToBatchDownloadFolders.Checked);
+        IniProvider.SetSetting(Downloads.ExtendedDownloaderPreferExtendedForm, v => Downloads.ExtendedDownloaderPreferExtendedForm = v, chkExtendedPreferExtendedDialog.Checked);
+        IniProvider.SetSetting(Downloads.ExtendedDownloaderAutoDownloadThumbnail, v => Downloads.ExtendedDownloaderAutoDownloadThumbnail = v, chkExtendedAutomaticallyDownloadThumbnail.Checked);
+        IniProvider.SetSetting(Downloads.ExtendedDownloaderIncludeCustomArguments, v => Downloads.ExtendedDownloaderIncludeCustomArguments = v, chkExtendedIncludeCustomArguments.Checked);
 
-        Converts.detectFiletype = chkSettingsConverterDetectOutputFileType.Checked;
-        Converts.clearOutput = chkSettingsConverterClearOutputAfterConverting.Checked;
-        Converts.clearInput = chkSettingsConverterClearInputAfterConverting.Checked;
-        Converts.hideFFmpegCompile = chkSettingsConverterHideFFmpegCompileInfo.Checked;
+        IniProvider.SetSetting(Converts.detectFiletype, v => Converts.detectFiletype = v, chkSettingsConverterDetectOutputFileType.Checked);
+        IniProvider.SetSetting(Converts.clearOutput, v => Converts.clearOutput = v, chkSettingsConverterClearOutputAfterConverting.Checked);
+        IniProvider.SetSetting(Converts.clearInput, v => Converts.clearInput = v, chkSettingsConverterClearInputAfterConverting.Checked);
+        IniProvider.SetSetting(Converts.hideFFmpegCompile, v => Converts.hideFFmpegCompile = v, chkSettingsConverterHideFFmpegCompileInfo.Checked);
 
-        Converts.videoUseBitrate = chkSettingsConverterVideoBitrate.Checked;
-        Converts.videoBitrate = Decimal.ToInt32(numConvertVideoBitrate.Value);
-        Converts.videoUsePreset = chkSettingsConverterVideoPreset.Checked;
-        Converts.videoPreset = cbConvertVideoPreset.SelectedIndex;
-        Converts.videoUseProfile = chkSettingsConverterVideoProfile.Checked;
-        Converts.videoProfile = cbConvertVideoProfile.SelectedIndex;
-        Converts.videoUseCRF = chkSettingsConverterVideoCRF.Checked;
-        Converts.videoCRF = Decimal.ToInt32(numConvertVideoCRF.Value);
-        Converts.videoFastStart = chkSettingsConverterVideoFastStart.Checked;
+        IniProvider.SetSetting(Converts.videoUseBitrate, v => Converts.videoUseBitrate = v, chkSettingsConverterVideoBitrate.Checked);
+        IniProvider.SetSetting(Converts.videoBitrate, v => Converts.videoBitrate = v, Decimal.ToInt32(numConvertVideoBitrate.Value));
+        IniProvider.SetSetting(Converts.videoUsePreset, v => Converts.videoUsePreset = v, chkSettingsConverterVideoPreset.Checked);
+        IniProvider.SetSetting(Converts.videoPreset, v => Converts.videoPreset = v, cbConvertVideoPreset.SelectedIndex);
+        IniProvider.SetSetting(Converts.videoUseProfile, v => Converts.videoUseProfile = v, chkSettingsConverterVideoProfile.Checked);
+        IniProvider.SetSetting(Converts.videoProfile, v => Converts.videoProfile = v, cbConvertVideoProfile.SelectedIndex);
+        IniProvider.SetSetting(Converts.videoUseCRF, v => Converts.videoUseCRF = v, chkSettingsConverterVideoCRF.Checked);
+        IniProvider.SetSetting(Converts.videoCRF, v => Converts.videoCRF = v, Decimal.ToInt32(numConvertVideoCRF.Value));
+        IniProvider.SetSetting(Converts.videoFastStart, v => Converts.videoFastStart = v, chkSettingsConverterVideoFastStart.Checked);
 
-        Converts.audioUseBitrate = chkSettingsConverterAudioBitrate.Checked;
-        Converts.audioBitrate = Decimal.ToInt32(numConvertAudioBitrate.Value);
+        IniProvider.SetSetting(Converts.audioUseBitrate, v => Converts.audioUseBitrate = v, chkSettingsConverterAudioBitrate.Checked);
+        IniProvider.SetSetting(Converts.audioBitrate, v => Converts.audioBitrate = v, Decimal.ToInt32(numConvertAudioBitrate.Value));
 
-        Saved.convertCustom = txtSettingsConverterCustomArguments.Text;
-        Saved.SettingsFormSize = this.Size;
+        IniProvider.SetSetting(Saved.convertCustom, v => Saved.convertCustom = v, txtSettingsConverterCustomArguments.Text);
+        IniProvider.SetSetting(Saved.SettingsFormSize, v => Saved.SettingsFormSize = v, (Size)this.Size);
 
         SaveExtensions();
 
-        Errors.detailedErrors = chkSettingsErrorsShowDetailedErrors.Checked;
-        Errors.logErrors = chkSettingsErrorsSaveErrorsAsErrorLog.Checked;
-        Errors.suppressErrors = chkSettingsErrorsSuppressErrors.Checked;
+        IniProvider.SetSetting(Errors.detailedErrors, v => Errors.detailedErrors = v, chkSettingsErrorsShowDetailedErrors.Checked);
+        IniProvider.SetSetting(Errors.logErrors, v => Errors.logErrors = v, chkSettingsErrorsSaveErrorsAsErrorLog.Checked);
+        IniProvider.SetSetting(Errors.suppressErrors, v => Errors.suppressErrors = v, chkSettingsErrorsSuppressErrors.Checked);
 
-        if (RefreshYtdl) {
-            Verification.RefreshYoutubeDlLocation();
-        }
-        if (RefreshFFmpeg) {
-            Verification.RefreshFFmpegLocation();
-        }
     }
 
-    private void RestoreImmediateSettings() {
-        Downloads.useYtdlUpdater = useYtdlUpdater_Last;
-        Downloads.YtdlType = YtdlType_Last;
-        Verification.RefreshYoutubeDlLocation();
+    private void RefreshSavedSettings() {
+        Formats.LoadCustomFormats();
+        if (RefreshYtdl) Verification.RefreshYoutubeDlLocation();
+        if (RefreshFFmpeg) Verification.RefreshFFmpegLocation();
     }
 
     private void btnSettingsSave_Click(object sender, EventArgs e) {
@@ -723,12 +714,22 @@ public partial class frmSettings : LocalizedForm {
                 return;
             }
         }
-        SaveSettings();
-        SettingsSaved = true;
+        try {
+            SaveSettings();
+        }
+        catch (Exception ex) {
+            HistoryPrompt("Settings could not be saved as one complete profile. " + ex.Message,
+                "Settings not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        try { RefreshSavedSettings(); }
+        catch (Exception ex) {
+            HistoryPrompt("Settings were saved, but refreshing the runtime tools failed. Restart the application. " + ex.Message,
+                "Settings saved; refresh failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         this.Dispose();
     }
     private void btnSettingsCancel_Click(object sender, EventArgs e) {
-        RestoreImmediateSettings();
         this.Dispose();
     }
 
@@ -797,6 +798,14 @@ public partial class frmSettings : LocalizedForm {
     }
 
     private void btnSettingsRedownloadYoutubeDl_Click(object sender, EventArgs e) {
+        if (cbSettingsDownloadsUpdatingYtdlType.SelectedIndex != Downloads.YtdlType ||
+            chkSettingsGeneralUseStaticYoutubeDl.Checked != General.UseStaticYtdl ||
+            (General.UseStaticYtdl && txtSettingsGeneralYoutubeDlPath.Text != General.ytdlPath) ||
+            chksettingsDownloadsUseYoutubeDlsUpdater.Checked != Downloads.useYtdlUpdater) {
+            HistoryPrompt("Save or revert the provider settings before updating the downloader.",
+                "Save provider selection first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         btnSettingsRedownloadYoutubeDl.Enabled = false;
         bool UseInternalUpdater = chksettingsDownloadsUseYoutubeDlsUpdater.Checked;
         System.Drawing.Point UpdateLocation = new(this.Location.X + 8, this.Location.Y + 8);
@@ -832,6 +841,12 @@ public partial class frmSettings : LocalizedForm {
         RestoreToolButtonWhenComplete(Operation, btnSettingsRedownloadYoutubeDl, UiContext);
     }
     private void btnSettingsRedownloadFfmpeg_Click(object sender, EventArgs e) {
+        if (chkSettingsGeneralUseStaticFFmpeg.Checked != General.UseStaticFFmpeg ||
+            (General.UseStaticFFmpeg && txtSettingsGeneralFFmpegPath.Text != General.ffmpegPath)) {
+            HistoryPrompt("Save or revert the FFmpeg settings before updating.",
+                "Save FFmpeg selection first", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         btnSettingsRedownloadFfmpeg.Enabled = false;
         System.Drawing.Point UpdateLocation = new(this.Location.X + 8, this.Location.Y + 8);
         SynchronizationContext? UiContext = SynchronizationContext.Current;
@@ -997,9 +1012,6 @@ public partial class frmSettings : LocalizedForm {
     private void chkSettingsDownloadsSaveThumbnails_CheckedChanged(object sender, EventArgs e) {
         chkSettingsDownloadsEmbedThumbnails.Enabled = chkSettingsDownloadsSaveThumbnails.Checked;
     }
-    private void chksettingsDownloadsUseYoutubeDlsUpdater_CheckedChanged(object sender, EventArgs e) {
-        Downloads.useYtdlUpdater = chksettingsDownloadsUseYoutubeDlsUpdater.Checked;
-    }
     private void chkSettingsDownloadsSeparateIntoWebsiteUrl_CheckedChanged(object sender, EventArgs e) {
         chkSettingsDownloadsWebsiteSubdomains.Enabled = chkSettingsDownloadsSeparateIntoWebsiteUrl.Checked;
     }
@@ -1017,10 +1029,10 @@ public partial class frmSettings : LocalizedForm {
             finally { LoadingForm = false; }
             return;
         }
-        Downloads.YtdlType = selectedProvider;
-        Verification.RefreshYoutubeDlLocation();
         if (!chkSettingsGeneralUseStaticYoutubeDl.Checked)
-            txtSettingsGeneralYoutubeDlPath.Text = Verification.YoutubeDlPath ?? Verification.GetExpectedYoutubeDlPath();
+            txtSettingsGeneralYoutubeDlPath.Text = selectedProvider == Downloads.YtdlType
+                ? Verification.YoutubeDlPath ?? Verification.GetExpectedYoutubeDlPath()
+                : Verification.GetManagedYoutubeDlUpdatePath(selectedProvider);
     }
     private void chkSettingsDownloadsForceIpv4_CheckedChanged(object sender, EventArgs e) {
         if (chkSettingsDownloadsForceIpv4.Checked && chkSettingsDownloadsForceIpv6.Checked) {
@@ -1101,15 +1113,14 @@ public partial class frmSettings : LocalizedForm {
             ext = ext.TrimEnd('|');
             shrt = shrt.TrimEnd('|');
 
-            General.extensionsName = ext;
-            General.extensionsShort = shrt;
+            IniProvider.SetSetting(General.extensionsName, v => General.extensionsName = v, ext);
+            IniProvider.SetSetting(General.extensionsShort, v => General.extensionsShort = v, shrt);
         }
         else {
-            General.extensionsName = string.Empty;
-            General.extensionsShort = string.Empty;
+            IniProvider.SetSetting(General.extensionsName, v => General.extensionsName = v, string.Empty);
+            IniProvider.SetSetting(General.extensionsShort, v => General.extensionsShort = v, string.Empty);
         }
 
-        Formats.LoadCustomFormats();
     }
 
     private void btnSettingsExtensionsAdd_Click(object sender, EventArgs e) {

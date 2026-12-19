@@ -1103,7 +1103,6 @@
             this.chksettingsDownloadsUseYoutubeDlsUpdater.Text = "chksettingsDownloadsUseYoutubeDlsUpdater";
             this.tipSettings.SetToolTip(this.chksettingsDownloadsUseYoutubeDlsUpdater, "chksettingsDownloadsUseYoutubeDlsUpdater");
             this.chksettingsDownloadsUseYoutubeDlsUpdater.UseVisualStyleBackColor = true;
-            this.chksettingsDownloadsUseYoutubeDlsUpdater.CheckedChanged += new System.EventHandler(this.chksettingsDownloadsUseYoutubeDlsUpdater_CheckedChanged);
             // 
             // chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing
             // 

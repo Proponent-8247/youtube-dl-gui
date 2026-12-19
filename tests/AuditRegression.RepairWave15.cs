@@ -142,7 +142,8 @@ internal static partial class AuditRegression {
             object auth = Wave15Authentication("audit-user", "private-auth-sentinel", "", "");
             object config = Call(T("youtube_dl_gui.ProviderAuthenticationConfig"), null, "Create", auth);
             string credential = (string)Get(config, "FilePath");
-            File.WriteAllLines(marker, new[] { session, credential });
+            File.WriteAllLines(marker + ".tmp", new[] { session, credential });
+            File.Move(marker + ".tmp", marker);
             Thread.Sleep(Timeout.Infinite);
             GC.KeepAlive(config);
             return 0;

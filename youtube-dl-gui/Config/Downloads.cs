@@ -584,8 +584,7 @@ internal static class Downloads {
             if (fYtdlType != selected) {
                 IniProvider.Write(selected, ConfigName, nameof(YtdlType));
                 fYtdlType = selected;
-                // Cached executable/version must match the newly persisted choice.
-                Verification.RefreshYoutubeDlLocation();
+                if (!IniProvider.SettingsTransactionActive) Verification.RefreshYoutubeDlLocation();
             }
         }
     }

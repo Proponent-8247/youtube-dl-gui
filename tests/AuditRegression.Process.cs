@@ -125,7 +125,7 @@ internal static partial class AuditRegression {
     private static int RunRootExitFixture(string pidFile) {
         Thread.Sleep(250);
         using (Process child = Process.Start(new ProcessStartInfo(Self,
-            "--fixture tree " + Escape(pidFile + ".child")) {
+            "--fixture tree \"" + pidFile + ".child\"") {
                 UseShellExecute = false, CreateNoWindow = true
             })) {
             Stopwatch clock = Stopwatch.StartNew();

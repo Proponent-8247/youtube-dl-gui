@@ -61,6 +61,8 @@ Settings Save stages the complete configuration in a sibling profile and atomica
 
 ## Thumbnail resource isolation
 
+Thumbnail fetches accept only public HTTP/HTTPS destinations on standard ports, without credentials in the URL. The application resolves and validates each destination, rejects private/special-use or mixed public/private DNS answers, connects to the selected numeric address, and retains the original hostname for HTTP and TLS certificate validation. Automatic redirects, proxies, ambient cookies and credentials are disabled for this client. At most five individually validated redirects are allowed; HTTPS-to-HTTP downgrades are refused. Private-network thumbnails, nonstandard ports and proxy-only connections are intentionally unsupported. These restrictions are for the thumbnail client, not a guarantee about routing policy imposed by the operating system or arbitrary provider downloads.
+
 Remote preview data is decoded by FFmpeg only after it is attached to a required Windows job with a 256 MiB committed-memory ceiling (including child processes). Encoded responses and normalized output are limited to 16 MiB, the decoder is limited to 16 Mi pixels and single-threaded operation, and the normalized PNG dimensions are checked before GDI+ decoding. Image data enters through stdin, with a restricted input format/protocol list; unsupported formats or systems that cannot attach the required job do not fall back to unrestricted decoding. This is resource containment, not a sandbox or a substitute for validating the network destination.
 
 ## Batch admission limits

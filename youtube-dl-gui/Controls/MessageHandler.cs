@@ -8,6 +8,30 @@ public partial class MessageHandler : Form {
     public bool AwaitingExit { get; private set; } = false;
     private bool CanUpdate { get; set; } = false;
     private nint ExpectedUpdaterWindow { get; set; } = 0;
+    private int pendingInstanceCommands;
+
+    internal bool TryPostInstanceCommand(ArgumentType kind, string data) {
+        if (IsDisposed || Disposing) return false;
+        if (System.Threading.Interlocked.Increment(ref pendingInstanceCommands) > 64) {
+            System.Threading.Interlocked.Decrement(ref pendingInstanceCommands);
+            return false;
+        }
+        try {
+            BeginInvoke((Action)(() => {
+                try {
+                    if (IsDisposed || Disposing || !AcceptMessages || AwaitingExit) return;
+                    if (kind == ArgumentType.NoArguments) ShowActiveForm();
+                    else Program.DispatchForwardedArgument(data, kind, null);
+                }
+                finally { System.Threading.Interlocked.Decrement(ref pendingInstanceCommands); }
+            }));
+            return true;
+        }
+        catch (InvalidOperationException) {
+            System.Threading.Interlocked.Decrement(ref pendingInstanceCommands);
+            return false;
+        }
+    }
 
     public MessageHandler() {
         this.AutoScaleMode = AutoScaleMode.Font;
@@ -93,29 +117,12 @@ public partial class MessageHandler : Form {
     [DebuggerStepThrough]
     protected override void WndProc(ref Message m) {
         switch (m.Msg) {
-            case CopyData.WM_COPYDATA when AcceptMessages: {
-                nint wp = m.WParam;
-                // wParam should be the handle to the Window that sent the message.
-                // Since WM_COPYDATA is overridden, I can DO WHAT I WANT.
-                switch (wp) {
-                    // 0x1 = The data was sent from another instance.
-                    case 0x1: {
-                        Program.ParseCopyData(ref m, null); // TODO: Extract the last selected custom argument from the saved config.
-                        m.Result = IntPtr.Zero;
-                    } break;
-
-                    // No associated processing for this instance.
-                    default: {
-                        base.WndProc(ref m);
-                    } break;
-                }
-            } break;
-
-            // WM_SHOWFORM is a custom message.
-            case CopyData.WM_SHOWFORM when AcceptMessages: {
-                ShowActiveForm();
+            // Sender-provided HWNDs and sentinel values cannot authenticate a
+            // window message. Single-instance requests now use the named pipe.
+            case CopyData.WM_COPYDATA:
+            case CopyData.WM_SHOWFORM:
                 m.Result = IntPtr.Zero;
-            } break;
+                break;
 
             // WM_UPDATEDATAREQUEST is a custom message.
             // Only allowed when the updater is launched from youtube-dl-gui.

@@ -100,6 +100,7 @@
     <Compile Include="Language.cs" />
     <Compile Include="Classes\NativeMethods.cs" />
     <Compile Include="Classes\SensitiveTemp.cs" />
+    <Compile Include="Classes\SingleInstancePipe.cs" />
     <Compile Include="Classes\SystemRegistry.cs" />
     <Compile Include="Classes\Verification.cs" />
     <Compile Include="Config\Batch.cs" />

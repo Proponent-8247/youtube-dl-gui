@@ -1,5 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Threading;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -41,7 +43,62 @@ internal static partial class AuditRegression {
         }
         finally { if (header != IntPtr.Zero) Marshal.FreeHGlobal(header); Marshal.FreeHGlobal(data); }
     }
+    private static int RunInstancePipeChild(string app, string name, string expectedImage) {
+        App = Assembly.LoadFrom(app);
+        return (bool)Call(T("youtube_dl_gui.SingleInstancePipe"), null, "TryForward",
+            name, expectedImage, Enum.Parse(T("youtube_dl_gui.ArgumentType"), "DownloadVideo"),
+            "https://example.invalid/forwarded") ? 0 : 1;
+    }
+
     static partial void RunIpcTests() {
+        Test("SECURITY.InstancePipeAuthenticatesActualProcesses", () => {
+            Type pipeType = T("youtube_dl_gui.SingleInstancePipe");
+            Type kindType = T("youtube_dl_gui.ArgumentType");
+            string name = "ytdl-audit-" + Guid.NewGuid().ToString("N");
+            int admitted = 0;
+            string received = null;
+            // The application assembly's enum cannot be used as a compile-time
+            // harness type. Construct its exact delegate with an expression.
+            var kind = System.Linq.Expressions.Expression.Parameter(kindType, "kind");
+            var data = System.Linq.Expressions.Expression.Parameter(typeof(string), "data");
+            Func<int, string, bool> callback = (k, value) => {
+                Equal(1, k);
+                received = value;
+                Interlocked.Increment(ref admitted);
+                return true;
+            };
+            Type delegateType = typeof(Func<,,>).MakeGenericType(kindType, typeof(string), typeof(bool));
+            Delegate dispatch = System.Linq.Expressions.Expression.Lambda(delegateType,
+                System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(callback),
+                    System.Linq.Expressions.Expression.Convert(kind, typeof(int)), data), kind, data).Compile();
+            using (IDisposable server = (IDisposable)New(pipeType.FullName, name, Self, dispatch)) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self, "--instance-pipe-child "
+                    + Escape(App.Location) + " " + Escape(name) + " " + Escape(Self)) { UseShellExecute = false, CreateNoWindow = true })) {
+                    Require(WaitForHarnessChild(child, 10000), "Authenticated forwarding child hung.");
+                    Equal(0, child.ExitCode);
+                }
+                Equal(1, admitted);
+                Equal("https://example.invalid/forwarded", received);
+            }
+
+            // A kernel-reported peer whose image is not the expected app is
+            // denied, even if it knows the pipe name and sends a valid request.
+            name = "ytdl-audit-" + Guid.NewGuid().ToString("N");
+            using (IDisposable server = (IDisposable)New(pipeType.FullName, name, App.Location, dispatch)) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self, "--instance-pipe-child "
+                    + Escape(App.Location) + " " + Escape(name) + " " + Escape(Self)) { UseShellExecute = false, CreateNoWindow = true })) {
+                    Require(WaitForHarnessChild(child, 10000), "Rejected forwarding child hung.");
+                    Equal(1, child.ExitCode);
+                }
+                Equal(1, admitted);
+            }
+            Equal(true, Call(pipeType, null, "IsValidHeader", 0, 0));
+            Equal(true, Call(pipeType, null, "IsValidHeader", 1, 1024 * 1024));
+            foreach (int size in new[] { -1, 0, 1, 3, 1024 * 1024 + 2 })
+                Equal(false, Call(pipeType, null, "IsValidHeader", 1, size));
+            Equal(false, Call(pipeType, null, "IsValidHeader", 11, 2));
+            Equal(false, Call(pipeType, null, "IsValidHeader", 0, 2));
+        });
         // Header checks never dereference this sentinel. No foreign process or unsafe read is used.
         Test("N006.DownloadIpcAcceptsSupportedUtf16Packets", () => {
             for (long kind = 1; kind <= 10; kind++) {

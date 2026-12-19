@@ -135,6 +135,8 @@ internal static partial class AuditRegression {
     }
     [STAThread]
     private static int Main(string[] args) {
+        if (args.Length == 4 && args[0] == "--instance-pipe-child")
+            return RunInstancePipeChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--language-save-child")
             return RunLanguageSaveChild(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--static-tool-child")

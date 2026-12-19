@@ -124,65 +124,19 @@ internal static class Program {
         DebugMode = true;
         Instance = new(true, ProgramGUID);
 #else
-        Instance = new(false, ProgramGUID);
+        Instance = new(false, SingleInstancePipe.Name);
         if (!TryAcquireInstanceMutex(Instance)) {
-            // A secondary instance owns no mutex; dispose its handle before IPC forwarding.
             Instance.Dispose();
-            nint hwnd = CopyData.FindWindow(null, ProgramGUID);
-
-            if (hwnd != 0) {
-                List<(ArgumentType Type, string? Data)> Arguments;
-                if (args.Length > 0 && (Arguments = youtube_dl_gui.Arguments.RetrieveArguments(args)).Count > 0) {
-                    for (int i = 0; i < Arguments.Count; i++) {
-                        if (Arguments[i].Data is not string Data) {
-                            continue;
-                        }
-
-                        nint valPointer = 0;
-                        nint cdsPointer = 0;
-                        try {
-                            byte[] bytes = Encoding.Unicode.GetBytes(Data);
-                            valPointer = Marshal.AllocHGlobal(bytes.Length);
-                            Marshal.Copy(bytes, 0, valPointer, bytes.Length);
-
-                            CopyDataStruct copyData = new() {
-                                dwData = (nint)Arguments[i].Type,
-                                cbData = bytes.Length,
-                                lpData = valPointer
-                            };
-
-                            cdsPointer = CopyData.NintAlloc(copyData);
-                            if (!CopyData.TrySendMessage(
-                                hWnd: hwnd,
-                                Msg: CopyData.WM_COPYDATA,
-                                wParam: 0x1,
-                                lParam: cdsPointer,
-                                TimeoutMilliseconds: 2000)) {
-                                Log.Write("Timed out while forwarding an argument to the existing application instance.");
-                            }
-
-                            // wParam should be the handle to the Window that sent the message.
-                            // Since WM_COPYDATA is overridden, I can DO WHAT I WANT.
-                            // Regardless, wParam is unused in this program, so.
-                            // 0x1 = The data was sent from another instance.
-
-                            Marshal.FreeHGlobal(cdsPointer);
-                            cdsPointer = 0;
-                            Marshal.FreeHGlobal(valPointer);
-                            valPointer = 0;
-                        }
-                        finally {
-                            if (cdsPointer != 0) {
-                                Marshal.FreeHGlobal(cdsPointer);
-                            }
-                            if (valPointer != 0) {
-                                Marshal.FreeHGlobal(valPointer);
-                            }
-                        }
-                    }
-                }
-                else if (!CopyData.TrySendMessage(hwnd, CopyData.WM_SHOWFORM, 0, 0, 2000)) {
-                    Log.Write("Timed out while asking the existing application instance to show itself.");
+            List<(ArgumentType Type, string? Data)> commands = youtube_dl_gui.Arguments.RetrieveArguments(args);
+            if (commands.Count == 0) {
+                if (!SingleInstancePipe.TryForward(SingleInstancePipe.Name, FullProgramPath, ArgumentType.NoArguments, string.Empty))
+                    Log.Write("Existing application instance did not accept the activation request.");
+            }
+            else {
+                foreach (var command in commands) {
+                    if (command.Data is not string data) continue;
+                    if (!SingleInstancePipe.TryForward(SingleInstancePipe.Name, FullProgramPath, command.Type, data))
+                        Log.Write("Existing application instance did not accept the forwarded argument.");
                 }
             }
 
@@ -241,6 +195,9 @@ internal static class Program {
         SetTls();
 
         (QueueHandler = new()).Show();
+#if !DEBUG
+        using SingleInstancePipe instanceForwarder = new(SingleInstancePipe.Name, FullProgramPath, QueueHandler.TryPostInstanceCommand);
+#endif
 
         Arguments.ParseArguments(args);
         if (CheckArgs()) {
@@ -529,6 +486,11 @@ internal static class Program {
         Marshal.Copy(cds.lpData, bytes, 0, cds.cbData);
         string URL = Encoding.Unicode.GetString(bytes);
         ArgumentType Type = (ArgumentType)cds.dwData;
+        DispatchForwardedArgument(URL, Type, CustomArguments, presentDownload, reportArchiveError);
+    }
+
+    internal static void DispatchForwardedArgument(string URL, ArgumentType Type, string CustomArguments,
+        Action<Form>? presentDownload = null, Action<string>? reportArchiveError = null) {
         switch (Type) {
             case ArgumentType.DownloadVideo:
             case ArgumentType.DownloadAuthenticateVideo:

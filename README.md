@@ -55,6 +55,10 @@ Native Download History archives must contain at most 250,000 physical records a
 
 For ordinary downloads, custom options are added to the generated command, not given unconditional precedence over the application's protected settings.
 
+## Single-instance forwarding
+
+The running application accepts secondary-instance commands over a local named pipe scoped to the current Windows user and session. Both endpoints check the kernel-reported peer process, executable path, user SID and integrity level; the old unauthenticated window-message command route is disabled. Requests have a 1 MiB payload ceiling and the receiver admits at most 64 pending UI commands. Instances from a different executable path, user or integrity level are not allowed to forward commands. This is protection against spoofed IPC senders, not isolation from arbitrary code already executing inside the application or an attacker able to modify its executable.
+
 ## Settings persistence
 
 Settings Save stages the complete configuration in a sibling profile and atomically publishes it only after all changed values have been written and validated. A failed staging operation restores the changed in-memory settings and retains the prior INI. Provider and updater preferences remain unsaved until Save; save or revert changes before starting a tool update. Close processing windows and allow background operations to finish before saving settings. Automatic provider deletion on shutdown is unsupported: the old hidden setting has been removed, and legacy INI values are ignored rather than used to delete installed executables. If an unrelated process renames an INI into place during publication, its displaced file is retained for recovery.

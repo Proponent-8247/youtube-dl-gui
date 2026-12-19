@@ -138,6 +138,19 @@ internal static partial class AuditRegression {
                 Call(form.GetType(), form, "LoadMediaOptions");
                 Equal("25:01:02.003", ((TextBox)Field(Field(form, "tpStartingTime"), "TimeDisplay")).Text);
             }
+            using (Form downloader = (Form)New("youtube_dl_gui.frmExtendedDownloader")) {
+                foreach (string name in new[] { "tpStartTime", "tpEndTime" }) {
+                    object picker = Field(downloader, name);
+                    Equal(false, Get(picker, "DateBasedTime"));
+                    Call(picker.GetType(), picker, "SetValue", 48, 0, 0, 0);
+                    Equal(48d, ((TimeSpan)Get(picker, "TimeSpan")).TotalHours);
+                }
+            }
+            using (Control date = (Control)New("youtube_dl_gui.TimePicker")) {
+                Equal(true, Get(date, "DateBasedTime"));
+                Call(date.GetType(), date, "SetValue", 48, 0, 0, 0);
+                Equal(24d, ((TimeSpan)Get(date, "TimeSpan")).TotalHours);
+            }
         });
         Test("CONVERSION.ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch", ExtendedConverterFormRejectsUnsupportedStreamsBeforeLaunch);
         Test("N001.ConverterPresetDropdownMatchesEnum", () => {

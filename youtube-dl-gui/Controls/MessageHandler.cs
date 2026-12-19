@@ -19,7 +19,7 @@ public partial class MessageHandler : Form {
         try {
             BeginInvoke((Action)(() => {
                 try {
-                    if (IsDisposed || Disposing || !AcceptMessages || AwaitingExit) return;
+                    if (IsDisposed || Disposing || !AcceptMessages) return;
                     if (kind == ArgumentType.NoArguments) ShowActiveForm();
                     else Program.DispatchForwardedArgument(data, kind, null);
                 }

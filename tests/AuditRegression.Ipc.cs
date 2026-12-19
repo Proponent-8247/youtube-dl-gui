@@ -99,6 +99,29 @@ internal static partial class AuditRegression {
             Equal(false, Call(pipeType, null, "IsValidHeader", 11, 2));
             Equal(false, Call(pipeType, null, "IsValidHeader", 0, 2));
         });
+        Test("SECURITY.LegacyInstanceWindowCommandsCannotDispatch", () => {
+            using (Form handler = (Form)New("youtube_dl_gui.MessageHandler")) {
+                Set(handler.GetType(), handler, "AcceptMessages", true);
+                int before = Application.OpenForms.Count;
+                byte[] bytes = System.Text.Encoding.Unicode.GetBytes("https://example.invalid/untrusted");
+                IntPtr payload = Marshal.AllocHGlobal(bytes.Length);
+                IntPtr header = IntPtr.Zero;
+                try {
+                    Marshal.Copy(bytes, 0, payload, bytes.Length);
+                    object packet = CopyHeader(1, bytes.Length, payload);
+                    header = Marshal.AllocHGlobal(Marshal.SizeOf(packet));
+                    Marshal.StructureToPtr(packet, header, false);
+                    Equal(IntPtr.Zero, SendMessage(handler.Handle, 0x004A, new IntPtr(1), header));
+                    Equal(IntPtr.Zero, SendMessage(handler.Handle, 0x1000, IntPtr.Zero, IntPtr.Zero));
+                    Equal(before, Application.OpenForms.Count);
+                    Equal(0, Field(handler, "pendingInstanceCommands"));
+                }
+                finally {
+                    if (header != IntPtr.Zero) Marshal.FreeHGlobal(header);
+                    Marshal.FreeHGlobal(payload);
+                }
+            }
+        });
         // Header checks never dereference this sentinel. No foreign process or unsafe read is used.
         Test("N006.DownloadIpcAcceptsSupportedUtf16Packets", () => {
             for (long kind = 1; kind <= 10; kind++) {

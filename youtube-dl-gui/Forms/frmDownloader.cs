@@ -428,18 +428,6 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                 }
             }
             catch (ThreadAbortException) {
-                if (DownloadProcess is not null) {
-                    try {
-                        if (!DownloadProcess.HasExited) {
-                            Program.KillProcessTree((uint)DownloadProcess.Id);
-                            DownloadProcess.Kill();
-                        }
-                    }
-                    catch (InvalidOperationException) {
-                        // The process may not have started or may have already exited.
-                    }
-                }
-
                 if (!this.IsDisposed && this.IsHandleCreated) {
                     try {
                         this.BeginInvoke(() => {
@@ -459,15 +447,6 @@ internal partial class frmDownloader : LocalizedProcessingForm {
             catch (Exception ex) {
                 Log.ReportException(ex);
                 CurrentDownload.Status = CancellationRequested ? DownloadStatus.Aborted : DownloadStatus.ProgramError;
-                try {
-                    if (DownloadProcess?.HasExited == false) {
-                        Program.KillProcessTree((uint)DownloadProcess.Id);
-                        DownloadProcess.Kill();
-                    }
-                }
-                catch (Exception cleanupEx) {
-                    Log.Write($"Failed to terminate download process after an error: {cleanupEx.Message}");
-                }
             }
             finally {
                 CurrentDownload.DisposeAuthenticationConfig();

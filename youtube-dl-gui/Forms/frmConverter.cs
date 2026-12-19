@@ -18,40 +18,6 @@ public partial class frmConverter : LocalizedProcessingForm {
         LoadLanguage();
     }
 
-    private void TerminateConverterProcess() {
-        Process? process = ConverterProcess;
-        if (process is null) {
-            return;
-        }
-
-        if (process.StartInfo.RedirectStandardError) {
-            try {
-                process.CancelErrorRead();
-            }
-            catch (Exception ex) {
-                Log.Write($"Failed to cancel converter stderr read: {ex.Message}");
-            }
-        }
-        if (process.StartInfo.RedirectStandardOutput) {
-            try {
-                process.CancelOutputRead();
-            }
-            catch (Exception ex) {
-                Log.Write($"Failed to cancel converter stdout read: {ex.Message}");
-            }
-        }
-
-        try {
-            if (!process.HasExited) {
-                Program.KillProcessTree((uint)process.Id);
-                process.Kill();
-            }
-        }
-        catch (Exception ex) {
-            Log.Write($"Failed to terminate converter process: {ex.Message}");
-        }
-    }
-
     private void frmConverter_Shown(object sender, EventArgs e) {
         BeginConversion();
     }
@@ -386,7 +352,6 @@ public partial class frmConverter : LocalizedProcessingForm {
                 }
             }
             catch (ThreadAbortException) {
-                TerminateConverterProcess();
                 if (!this.IsDisposed && this.IsHandleCreated) {
                     try {
                         this.Invoke((Action)delegate {
@@ -401,7 +366,6 @@ public partial class frmConverter : LocalizedProcessingForm {
             catch (Exception ex) {
                 Log.ReportException(ex);
                 CurrentConversion.Status = CancellationRequested ? ConversionStatus.Aborted : ConversionStatus.ProgramError;
-                TerminateConverterProcess();
             }
             finally {
                 Thread CompletedWorker = Thread.CurrentThread;

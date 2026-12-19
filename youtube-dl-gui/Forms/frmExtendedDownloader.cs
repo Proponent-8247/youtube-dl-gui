@@ -732,15 +732,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
             catch (Exception ex) {
                 Log.ReportException(ex);
                 Status = DownloadStatus.ProgramError;
-                try {
-                    if (!DownloadProcess.HasExited) {
-                        Program.KillProcessTree((uint)DownloadProcess.Id);
-                        DownloadProcess.Kill();
-                    }
-                }
-                catch (Exception cleanupEx) {
-                    Log.Write($"Failed to terminate the partially started download process: {cleanupEx.Message}");
-                }
+                Ownership.Dispose();
                 DownloadProcess.Dispose();
                 DownloadProcess = null;
                 if (this.IsHandleCreated && !this.IsDisposed) {
@@ -906,15 +898,6 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 Log.ReportException(ex);
                 if (!CancellationRequested) {
                     Status = DownloadStatus.ProgramError;
-                }
-                try {
-                    if (DownloadProcess?.HasExited == false) {
-                        Program.KillProcessTree((uint)DownloadProcess.Id);
-                        DownloadProcess.Kill();
-                    }
-                }
-                catch (Exception cleanupEx) {
-                    Log.Write($"Failed to terminate extended download process after an error: {cleanupEx.Message}");
                 }
                 if (this.IsHandleCreated && !this.IsDisposed) {
                     this.BeginInvoke(() => {
@@ -1097,15 +1080,7 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 }
                 catch (Exception ex) {
                     Log.ReportException(ex);
-                    try {
-                        if (!DownloadProcess.HasExited) {
-                            Program.KillProcessTree((uint)DownloadProcess.Id);
-                            DownloadProcess.Kill();
-                        }
-                    }
-                    catch (Exception cleanupEx) {
-                        Log.Write($"Failed to terminate the partially started download process: {cleanupEx.Message}");
-                    }
+                    Ownership.Dispose();
                     DownloadProcess.Dispose();
                     DownloadProcess = null;
                     MediaDetails.DisposeAuthenticationConfig();
@@ -1274,15 +1249,6 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
                 Log.ReportException(ex);
                 if (!CancellationRequested) {
                     Status = DownloadStatus.ProgramError;
-                }
-                try {
-                    if (DownloadProcess?.HasExited == false) {
-                        Program.KillProcessTree((uint)DownloadProcess.Id);
-                        DownloadProcess.Kill();
-                    }
-                }
-                catch (Exception cleanupEx) {
-                    Log.Write($"Failed to terminate extended batch download process after an error: {cleanupEx.Message}");
                 }
                 if (this.IsHandleCreated && !this.IsDisposed) {
                     this.BeginInvoke(() => {
@@ -2233,8 +2199,8 @@ public partial class frmExtendedDownloader : LocalizedProcessingForm {
     }
     private void btnKill_Click(object sender, EventArgs e) {
         if (DownloadProcess?.HasExited == false) {
-            Program.KillProcessTree((uint)DownloadProcess.Id);
-            DownloadProcess.Kill();
+            CancellationRequested = true;
+            Status = DownloadStatus.Aborted;
         }
     }
 }

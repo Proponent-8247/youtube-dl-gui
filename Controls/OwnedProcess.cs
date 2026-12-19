@@ -35,7 +35,11 @@ internal static class OwnedProcess {
     }
 
     internal static Result Run(ProcessStartInfo StartInfo, CancellationToken Cancellation = default,
-        int TimeoutMilliseconds = 300_000, int MaximumOutputCharacters = 32 * 1024 * 1024) {
+        int TimeoutMilliseconds = 300_000, int MaximumOutputCharacters = 32 * 1024 * 1024) =>
+        RunCore(StartInfo, Cancellation, TimeoutMilliseconds, MaximumOutputCharacters, true);
+
+    internal static Result RunCore(ProcessStartInfo StartInfo, CancellationToken Cancellation,
+        int TimeoutMilliseconds, int MaximumOutputCharacters, bool AllowJob) {
         if (StartInfo is null) throw new ArgumentNullException(nameof(StartInfo));
         if (TimeoutMilliseconds <= 0) throw new ArgumentOutOfRangeException(nameof(TimeoutMilliseconds));
         if (MaximumOutputCharacters <= 0) throw new ArgumentOutOfRangeException(nameof(MaximumOutputCharacters));
@@ -51,7 +55,7 @@ internal static class OwnedProcess {
 
         using Process Child = new() { StartInfo = StartInfo };
         // Ownership exists before Start: failures in Start/pipe setup must also attempt cleanup.
-        using ProcessOwnership Ownership = new(Child);
+        using ProcessOwnership Ownership = new(Child, AllowJob);
         Task<string>? Output = null;
         Task<string>? Error = null;
         Stopwatch Clock = Stopwatch.StartNew();
@@ -119,8 +123,11 @@ internal sealed class ProcessOwnership : IDisposable {
     private SafeKernelHandle? Job;
     private int Disposed;
 
-    internal ProcessOwnership(Process Child) {
+    internal ProcessOwnership(Process Child) : this(Child, true) { }
+
+    internal ProcessOwnership(Process Child, bool AllowJob) {
         this.Child = Child ?? throw new ArgumentNullException(nameof(Child));
+        if (!AllowJob) return;
         SafeKernelHandle Candidate = CreateJobObject(IntPtr.Zero, null);
         if (Candidate.IsInvalid) {
             Candidate.Dispose();
@@ -137,7 +144,10 @@ internal sealed class ProcessOwnership : IDisposable {
     }
 
     internal void Attach() {
-        if (Job is not null && !AssignProcessToJobObject(Job, Child.Handle)) {
+        // Keep the actual process handle, including after root exit.
+        // Never reopen the root by PID for a later cleanup.
+        IntPtr RootHandle = Child.Handle;
+        if (Job is not null && !AssignProcessToJobObject(Job, RootHandle)) {
             // Existing job restrictions, particularly on Windows 7, must not break a download.
             Job.Dispose();
             Job = null;
@@ -178,7 +188,7 @@ internal sealed class ProcessOwnership : IDisposable {
 
     private static List<Process> SnapshotDescendants(Process Root) {
         List<Process> Result = [];
-        if (Root.HasExited) return Result;
+        _ = Root.Handle;
         DateTime RootStarted = Root.StartTime.ToUniversalTime();
         DateTime SnapshotAt = DateTime.UtcNow;
         using SafeKernelHandle Snapshot = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
@@ -195,21 +205,29 @@ internal sealed class ProcessOwnership : IDisposable {
                 Ids.Add(Entry.ProcessId);
             } while (Process32Next(Snapshot, ref Entry));
         }
+        // Read the parent's actual lifetime after taking the snapshot:
+        // an already-exited root can still own surviving children, but a
+        // recycled parent PID must not give ownership of a new process.
         HashSet<uint> Seen = [(uint)Root.Id];
-        Queue<uint> Pending = new();
-        Pending.Enqueue((uint)Root.Id);
+        Queue<(uint Id, DateTime Started, DateTime Ended)> Pending = new();
+        Pending.Enqueue(((uint)Root.Id, RootStarted, SnapshotParentEnd(Root, SnapshotAt)));
         while (Pending.Count > 0 && Seen.Count < 4096) {
-            if (!Children.TryGetValue(Pending.Dequeue(), out List<uint>? Ids)) continue;
+            var Parent = Pending.Dequeue();
+            if (!Children.TryGetValue(Parent.Id, out List<uint>? Ids)) continue;
             foreach (uint Id in Ids) {
                 if (Id > int.MaxValue || !Seen.Add(Id)) continue;
                 Process? Candidate = null;
                 try {
                     Candidate = Process.GetProcessById((int)Id);
+                    // Cache a handle before checking identity; Kill then uses
+                    // that same handle, not a potentially recycled PID.
+                    _ = Candidate.Handle;
                     DateTime Started = Candidate.StartTime.ToUniversalTime();
-                    if (Started < RootStarted || Started > SnapshotAt) continue;
+                    if (!IsWithinParentLifetime(Started, Parent.Started, Parent.Ended, SnapshotAt)) continue;
+                    DateTime Ended = SnapshotParentEnd(Candidate, SnapshotAt);
                     Result.Add(Candidate);
                     Candidate = null; // Transfer handle ownership to the result.
-                    Pending.Enqueue(Id);
+                    Pending.Enqueue((Id, Started, Ended));
                 }
                 catch (Exception ex) when (ex is ArgumentException or Win32Exception or InvalidOperationException) { }
                 finally { Candidate?.Dispose(); }
@@ -217,6 +235,15 @@ internal sealed class ProcessOwnership : IDisposable {
         }
         return Result;
     }
+
+    private static DateTime SnapshotParentEnd(Process Parent, DateTime SnapshotAt) {
+        if (!Parent.HasExited) return SnapshotAt;
+        DateTime Exited = Parent.ExitTime.ToUniversalTime();
+        return Exited < SnapshotAt ? Exited : SnapshotAt;
+    }
+
+    internal static bool IsWithinParentLifetime(DateTime Started, DateTime ParentStarted, DateTime ParentEnded, DateTime SnapshotAt) =>
+        Started >= ParentStarted && Started <= ParentEnded && Started <= SnapshotAt;
 
     private sealed class SafeKernelHandle : SafeHandleZeroOrMinusOneIsInvalid {
         private SafeKernelHandle() : base(true) { }

@@ -2,7 +2,6 @@
 namespace youtube_dl_gui;
 using System.Diagnostics;
 using System.IO;
-using System.Management;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -373,32 +372,6 @@ internal static class Program {
         // AwaitExit may dispose the hidden handler immediately if all actions
         // finished just before the exit gate was armed.
         if (!QueueHandler.IsDisposed) Application.Run(QueueHandler);
-    }
-
-    internal static void KillProcessTree(uint ProcessId) {
-        try {
-            using ManagementObjectSearcher searcher = new("SELECT * FROM Win32_Process WHERE ParentProcessId=" + ProcessId);
-            using ManagementObjectCollection collection = searcher.Get();
-            if (collection.Count > 0) {
-                foreach (var proc in collection) {
-                    uint id = (uint)proc["ProcessID"];
-                    if ((int)id != ProcessId) {
-                        try {
-                            KillProcessTree(id);
-                            using Process procInstance = Process.GetProcessById((int)id);
-                            if (!procInstance.HasExited)
-                                procInstance.Kill();
-                        }
-                        catch (Exception ex) {
-                            Log.ReportException(ex);
-                        }
-                    }
-                }
-            }
-        }
-        catch (Exception ex) {
-            Log.ReportException(ex);
-        }
     }
 
     internal static bool CheckArgs(List<(ArgumentType Type, string? Data)>? args = null) =>

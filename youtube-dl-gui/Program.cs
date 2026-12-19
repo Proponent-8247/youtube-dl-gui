@@ -35,7 +35,7 @@ internal static class Program {
     /// <summary>
     /// Gets or sets whether the program is starting an update.
     /// </summary>
-    internal static bool IsUpdating { get; set; }
+    internal static bool IsUpdating => Updater.IsApplicationUpdateRunning;
 
     /// <summary>
     /// Represents the GUID of the program. Used for enforcing the mutex.

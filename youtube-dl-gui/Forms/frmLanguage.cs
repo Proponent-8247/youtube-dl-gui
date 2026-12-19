@@ -7,9 +7,14 @@ public partial class frmLanguage : Form {
     public frmLanguage() {
         InitializeComponent();
         LoadLanguage();
-        LoadFiles();
-        cbLanguages.SelectedIndex = string.IsNullOrWhiteSpace(Language.LoadedFile) ?
-            0 : cbLanguages.FindStringExact(Initialization.LanguageFile);
+        cbLanguages.Items.Add("English (Internal)");
+        cbLanguages.SelectedIndex = 0;
+        try {
+            LoadFiles(string.IsNullOrWhiteSpace(Language.LoadedFile) ? null : Initialization.LanguageFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Log.ReportException(ex);
+        }
         lbCurrentVersion.Text = Program.CurrentVersion.ToString();
     }
 
@@ -35,59 +40,48 @@ public partial class frmLanguage : Form {
             ttLanguage.SetToolTip(lbCurrentLanguageShort, $"{Language.CurrentLanguageLong} ({Language.CurrentLanguageShort})\nv{Language.CurrentLanguageVersion}");
         }
     }
-    public void LoadFiles() {
-        cbLanguages.Items.Clear();
-        cbLanguages.Items.Add("English (Internal)");
-
-        if (Directory.Exists(Environment.CurrentDirectory + "\\lang\\")) {
-            DirectoryInfo LangFolder = new(Environment.CurrentDirectory + "\\lang\\");
-            FileInfo[] LangFiles = LangFolder.GetFiles("*.ini");
-            foreach (FileInfo File in LangFiles) {
-                cbLanguages.Items.Add(File.Name[..^4]);
-            }
+    private void LoadFiles(string? Preferred) {
+        // Enumerate before altering the existing list or selection.
+        string[] Files;
+        try { Files = Directory.GetFiles(Path.Combine(Environment.CurrentDirectory, "lang"), "*.ini"); }
+        catch (DirectoryNotFoundException) { Files = []; }
+        string[] Names = Files.Select(Path.GetFileNameWithoutExtension).ToArray()!;
+        cbLanguages.BeginUpdate();
+        try {
+            cbLanguages.Items.Clear();
+            cbLanguages.Items.Add("English (Internal)");
+            cbLanguages.Items.AddRange(Names);
+            int index = string.IsNullOrEmpty(Preferred) ? 0 : cbLanguages.FindStringExact(Preferred);
+            cbLanguages.SelectedIndex = index < 0 ? 0 : index;
         }
+        finally { cbLanguages.EndUpdate(); }
     }
 
     private void btnLanguageRefresh_Click(object sender, EventArgs e) {
-        string CurrentFile = cbLanguages.GetItemText(cbLanguages.SelectedItem);
-        LoadFiles();
-        if (!CurrentFile.IsNullEmptyWhitespace()) {
-            cbLanguages.SelectedIndex = cbLanguages.FindStringExact(CurrentFile);
+        try { LoadFiles(cbLanguages.GetItemText(cbLanguages.SelectedItem)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            Log.ReportException(ex);
         }
     }
     private async void btnLanguageDownload_Click(object sender, EventArgs e) {
-        if (!btnLanguageDownload.Enabled) {
-            return;
-        }
-
+        if (!btnLanguageDownload.Enabled) return;
         btnLanguageDownload.Enabled = false;
         try {
-            GithubRepoContent[] AvailableLanguages;
-            try {
-                AvailableLanguages = await Updater.GetAvailableLanguages();
-            }
-            catch (Exception ex) {
-                AvailableLanguages = [];
-                Log.ReportException(ex);
-            }
-
-            if (this.IsDisposed || !this.IsHandleCreated) {
-                return;
-            }
+            GithubRepoContent[] AvailableLanguages = await Updater.GetAvailableLanguages();
+            if (this.IsDisposed || !this.IsHandleCreated) return;
 
             using frmDownloadLanguage DownloadLanguage = new(AvailableLanguages);
-            DialogResult result = DownloadLanguage.ShowDialog();
+            DialogResult result = DownloadLanguage.ShowDialog(this);
+            if (this.IsDisposed || !this.IsHandleCreated) return;
             string CurrentFile = cbLanguages.GetItemText(cbLanguages.SelectedItem);
-            cbLanguages.SelectedIndex = -1;
-            LoadFiles();
-            if (result == DialogResult.OK) {
-                cbLanguages.SelectedIndex = cbLanguages.FindStringExact(DownloadLanguage.FileName ?? CurrentFile);
-            }
+            LoadFiles(result == DialogResult.OK ? DownloadLanguage.FileName ?? CurrentFile : CurrentFile);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) {
+            if (!this.IsDisposed && this.IsHandleCreated) Log.ReportException(ex);
         }
         finally {
-            if (!this.IsDisposed && this.IsHandleCreated) {
-                btnLanguageDownload.Enabled = true;
-            }
+            if (!this.IsDisposed && this.IsHandleCreated) btnLanguageDownload.Enabled = true;
         }
     }
     private void btnLanguageSave_Click(object sender, EventArgs e) =>

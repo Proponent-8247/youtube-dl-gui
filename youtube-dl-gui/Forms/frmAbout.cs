@@ -48,7 +48,7 @@ public partial class frmAbout : LocalizedForm {
                         .Format(Program.CurrentVersion, CheckedVersion));
                 } break;
                 case true: {
-                    Updater.ShowUpdateForm(false);
+                    await Updater.ShowUpdateForm(this, false);
                 } break;
             }
 

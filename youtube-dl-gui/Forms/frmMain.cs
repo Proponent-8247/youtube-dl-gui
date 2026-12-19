@@ -54,7 +54,7 @@ public partial class frmMain : LocalizedForm {
                 try {
                     switch (await Updater.CheckForUpdate(false)) {
                         case true: {
-                            Updater.ShowUpdateForm(true);
+                            await Updater.ShowUpdateForm(this, true);
                         } break;
                         case null: {
                             Log.Write("The initial update check returned null.");
@@ -66,6 +66,7 @@ public partial class frmMain : LocalizedForm {
                         Log.ReportException(ex);
                 }
             }
+            if (IsDisposed || Disposing || Program.IsUpdating) return;
             if (General.AutoUpdateYoutubeDl) {
                 try {
                     await Updater.RunProviderUpdateAsync(false, Downloads.useYtdlUpdater, this.Location, false);

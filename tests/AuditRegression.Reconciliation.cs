@@ -269,7 +269,108 @@ internal static partial class AuditRegression {
             finally { timer.Stop(); cancellation.Cancel(); ((IDisposable)client).Dispose(); }
         }
     }
+    private static void DisplayedUpdateSkipSurvivesCacheAndChannelChange() {
+        Type updater = T("youtube_dl_gui.Updater"), general = T("youtube_dl_gui.General"),
+            initialization = T("youtube_dl_gui.Initialization");
+        string[] names = { "LastChecked", "LastCheckedLatestRelease", "LastCheckedAllRelease" };
+        object[] saved = names.Select(name => updater.GetProperty(name, All).GetValue(null, null)).ToArray();
+        object oldBeta = general.GetProperty("DownloadBetaVersions", All).GetValue(null, null);
+        object oldSkip = initialization.GetProperty("SkippedVersion", All).GetValue(null, null);
+        object oldBetaSkip = initialization.GetProperty("SkippedBetaVersion", All).GetValue(null, null);
+        object releaseA = New("murrty.updater.GithubData"), releaseB = New("murrty.updater.GithubData");
+        object aVersion = New("murrty.updater.Version", (byte)98, (byte)1, (byte)0, (byte)0);
+        object bVersion = New("murrty.updater.Version", (byte)99, (byte)2, (byte)0, (byte)0);
+        Set(releaseA.GetType(), releaseA, "Version", aVersion);
+        Set(releaseA.GetType(), releaseA, "IsNewerVersion", true);
+        Set(releaseA.GetType(), releaseA, "ExecutableHash", new string('a', 64));
+        Set(releaseB.GetType(), releaseB, "Version", bVersion);
+        Set(releaseB.GetType(), releaseB, "IsNewerVersion", true);
+        Set(releaseB.GetType(), releaseB, "ExecutableHash", new string('b', 64));
+        using (Form owner = new Form())
+        using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 50 }) {
+            bool observed = false;
+            Exception inspection = null;
+            timer.Tick += (sender, args) => {
+                Form dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(
+                    f => f.GetType().FullName == "youtube_dl_gui.frmUpdateAvailable");
+                if (dialog == null) return;
+                timer.Stop();
+                try {
+                    Require(ReferenceEquals(releaseA, Get(dialog, "UpdateData")), "Unexpected displayed release");
+                    Set(general, null, "DownloadBetaVersions", true);
+                    foreach (string name in names) Set(updater, null, name, releaseB);
+                    observed = true;
+                }
+                catch (Exception ex) { inspection = ex; }
+                finally { dialog.DialogResult = DialogResult.Ignore; }
+            };
+            try {
+                Set(general, null, "DownloadBetaVersions", false);
+                Set(updater, null, "LastChecked", releaseA);
+                Set(updater, null, "LastCheckedLatestRelease", releaseA);
+                owner.Show();
+                timer.Start();
+                Task task = (Task)Call(updater, null, "ShowUpdateForm", owner, true);
+                PumpUntil(() => task.IsCompleted, 5000, "Update prompt did not finish");
+                task.GetAwaiter().GetResult();
+                if (inspection != null) throw inspection;
+                Require(observed, "Actual release dialog did not open");
+                Equal(aVersion, initialization.GetProperty("SkippedVersion", All).GetValue(null, null));
+                Equal(oldBetaSkip, initialization.GetProperty("SkippedBetaVersion", All).GetValue(null, null));
+                Equal(0, updater.GetField("ApplicationUpdatePromptRunning", All).GetValue(null));
+            }
+            finally {
+                timer.Stop();
+                Set(general, null, "DownloadBetaVersions", oldBeta);
+                Set(initialization, null, "SkippedVersion", oldSkip);
+                Set(initialization, null, "SkippedBetaVersion", oldBetaSkip);
+                for (int i = 0; i < names.Length; i++) Set(updater, null, names[i], saved[i]);
+            }
+        }
+    }
+
+    private static void LanguageRefreshPreservesSelectionWhenEnumerationFails() {
+        string oldDirectory = Environment.CurrentDirectory;
+        string root = Path.Combine(oldDirectory, "language-refresh-" + Guid.NewGuid().ToString("N"));
+        string lang = Path.Combine(root, "lang");
+        Directory.CreateDirectory(lang);
+        File.WriteAllText(Path.Combine(lang, "Fixture.ini"), "fixture");
+        try {
+            Environment.CurrentDirectory = root;
+            using (Form form = (Form)New("youtube_dl_gui.frmLanguage")) {
+                ComboBox combo = (ComboBox)Field(form, "cbLanguages");
+                Call(form.GetType(), form, "LoadFiles", "Fixture");
+                Equal("Fixture", combo.GetItemText(combo.SelectedItem));
+                string[] before = combo.Items.Cast<string>().ToArray();
+                var acl = Directory.GetAccessControl(lang);
+                var blocked = Directory.GetAccessControl(lang);
+                using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                    blocked.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(identity.User,
+                        System.Security.AccessControl.FileSystemRights.ListDirectory,
+                        System.Security.AccessControl.AccessControlType.Deny));
+                }
+                try {
+                    Directory.SetAccessControl(lang, blocked);
+                    Throws<UnauthorizedAccessException>(() => Call(form.GetType(), form, "LoadFiles", "Fixture"));
+                    Require(before.SequenceEqual(combo.Items.Cast<string>()), "Failed refresh replaced the valid language list");
+                    Equal("Fixture", combo.GetItemText(combo.SelectedItem));
+                }
+                finally { Directory.SetAccessControl(lang, acl); }
+                File.Delete(Path.Combine(lang, "Fixture.ini"));
+                Call(form.GetType(), form, "LoadFiles", "Fixture");
+                Equal(0, combo.SelectedIndex);
+                Equal("English (Internal)", combo.GetItemText(combo.SelectedItem));
+            }
+        }
+        finally {
+            Environment.CurrentDirectory = oldDirectory;
+            Directory.Delete(root, true);
+        }
+    }
+
     static partial void RunReconciliationTests() {
+        Test("RELEASE.DisplayedSkipSurvivesCacheAndChannelChange", DisplayedUpdateSkipSurvivesCacheAndChannelChange);
+        Test("LOCALIZATION.RefreshFailurePreservesSelection", LanguageRefreshPreservesSelectionWhenEnumerationFails);
         Test("N010.DisposedProcessingFormIsUnregistered", ProcessingFormDisposal);
         Test("N012.StaleProviderMetadataCannotStartDownload", StaleProviderMetadataIsRejected);
         Test("N011.StableReleaseRequestKeepsItsChannel", () => UpdateChannelSnapshot(false));

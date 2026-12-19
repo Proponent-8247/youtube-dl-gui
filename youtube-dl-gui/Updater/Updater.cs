@@ -37,6 +37,8 @@ internal static class Updater {
 
     #region Properties
     private static int ApplicationUpdaterRunning;
+    private static int ApplicationUpdatePromptRunning;
+    internal static bool IsApplicationUpdateRunning => Volatile.Read(ref ApplicationUpdaterRunning) != 0;
 
     /// <summary>
     /// Represents the very last checked repository release.
@@ -96,41 +98,41 @@ internal static class Updater {
         UpdateToken.Cancel();
         UpdateToken = new();
     }
-    public async static void ShowUpdateForm(bool AllowSkip) {
-        bool IncludePreReleases = General.DownloadBetaVersions;
-        if (IncludePreReleases ? LastCheckedAllRelease is null : LastCheckedLatestRelease is null) {
-            await RefreshRelease(IncludePreReleases);
-            if (LastChecked?.IsNewerVersion != true) {
-                return;
+    public static async Task ShowUpdateForm(Form Owner, bool AllowSkip) {
+        if (IsApplicationUpdateRunning ||
+            Interlocked.CompareExchange(ref ApplicationUpdatePromptRunning, 1, 0) != 0) return;
+        try {
+            bool IncludePreReleases = General.DownloadBetaVersions;
+            if (IncludePreReleases ? LastCheckedAllRelease is null : LastCheckedLatestRelease is null)
+                await CheckForUpdate(false);
+
+            if (Owner.IsDisposed || Owner.Disposing || !Owner.IsHandleCreated || IsApplicationUpdateRunning) return;
+            GithubData? release = IncludePreReleases ? LastCheckedAllRelease : LastCheckedLatestRelease;
+            if (release?.IsNewerVersion != true) return;
+
+            // Capture the displayed release before the nested modal message loop.
+            // A later refresh must not change either the approved packet or skipped version.
+            UpdateData approved = new(AppDomain.CurrentDomain.FriendlyName, release.Version,
+                release.ExecutableHash ?? string.Empty);
+            using frmUpdateAvailable UpdateDialog = new(release) {
+                BlockSkip = !AllowSkip,
+            };
+            DialogResult result = UpdateDialog.ShowDialog(Owner);
+            if (Owner.IsDisposed || Owner.Disposing || !Owner.IsHandleCreated) return;
+            switch (result) {
+                case DialogResult.Yes:
+                    BeginUpdate(approved);
+                    break;
+                case DialogResult.Ignore when AllowSkip:
+                    Log.Write($"Ignoring update v{approved.NewVersion}");
+                    if (IncludePreReleases)
+                        Initialization.SkippedBetaVersion = approved.NewVersion;
+                    else
+                        Initialization.SkippedVersion = approved.NewVersion;
+                    break;
             }
         }
-
-        LastChecked = IncludePreReleases ? LastCheckedAllRelease : LastCheckedLatestRelease;
-        if (LastChecked is null) {
-            return;
-        }
-
-        using frmUpdateAvailable UpdateDialog = new(LastChecked) {
-            BlockSkip = !AllowSkip,
-        };
-        switch (UpdateDialog.ShowDialog()) {
-            case DialogResult.Yes: {
-                BeginUpdate();
-            } break;
-
-            case DialogResult.Ignore when AllowSkip: {
-                Log.Write($"Ignoring update v{LastChecked.Version}");
-
-                if (IncludePreReleases) {
-                    if (LastCheckedAllRelease is not null) {
-                        Initialization.SkippedBetaVersion = LastCheckedAllRelease.Version;
-                    }
-                }
-                else if (LastCheckedLatestRelease is not null) {
-                    Initialization.SkippedVersion = LastCheckedLatestRelease.Version;
-                }
-            } break;
-        }
+        finally { Interlocked.Exchange(ref ApplicationUpdatePromptRunning, 0); }
     }
     private static bool UpdaterFileMatchesKnownHash(string UpdaterPath) {
         try {
@@ -491,9 +493,9 @@ internal static class Updater {
         }
     }
 
-    private static void BeginUpdate() {
-        if (Volatile.Read(ref ApplicationUpdaterRunning) != 0) return;
-        if (LastChecked?.ExecutableHash is not string hash || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) {
+    private static void BeginUpdate(UpdateData approved) {
+        if (IsApplicationUpdateRunning) return;
+        if (approved.UpdateHash is not string hash || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) {
             Log.MessageBox("The selected release does not include a valid executable SHA-256 hash. The update cannot continue.");
             return;
         }
@@ -528,7 +530,7 @@ internal static class Updater {
         }
 
         try {
-            LaunchUpdater(UpdaterPath, new UpdateData(AppDomain.CurrentDomain.FriendlyName, LastChecked.Version, hash));
+            LaunchUpdater(UpdaterPath, approved);
         }
         catch (Exception ex) {
             Log.MessageBox("The application updater could not start: " + ex.Message);

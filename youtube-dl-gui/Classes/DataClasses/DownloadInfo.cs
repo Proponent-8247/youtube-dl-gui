@@ -510,14 +510,12 @@ internal sealed class DownloadInfo(string URL) : MediaInfo(URL) {
 }
 
 internal sealed class ProviderAuthenticationConfig : IDisposable {
-    private readonly string DirectoryPath;
     private bool Disposed;
 
     public string FilePath { get; }
 
-    private ProviderAuthenticationConfig(string FilePath, string DirectoryPath) {
+    private ProviderAuthenticationConfig(string FilePath) {
         this.FilePath = FilePath;
-        this.DirectoryPath = DirectoryPath;
     }
 
     public static ProviderAuthenticationConfig? Create(AuthenticationDetails Authentication) {
@@ -533,33 +531,8 @@ internal sealed class ProviderAuthenticationConfig : IDisposable {
         if (!Authentication.CookiesFromBrowser.IsNullEmptyWhitespace()) Options.Add("--cookies-from-browser " + QuoteConfigValue(Authentication.CookiesFromBrowser));
         if (Options.Count == 0) return null;
 
-        System.Security.Principal.SecurityIdentifier CurrentUser = System.Security.Principal.WindowsIdentity.GetCurrent().User
-            ?? throw new InvalidOperationException("The current Windows user has no security identifier.");
-        System.Security.Principal.SecurityIdentifier LocalSystem = new(System.Security.Principal.WellKnownSidType.LocalSystemSid, null);
-
-        System.Security.AccessControl.DirectorySecurity DirectorySecurity = new();
-        DirectorySecurity.SetAccessRuleProtection(true, false);
-        System.Security.AccessControl.InheritanceFlags Inheritance = System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit;
-        DirectorySecurity.AddAccessRule(new(CurrentUser, System.Security.AccessControl.FileSystemRights.FullControl, Inheritance, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-        DirectorySecurity.AddAccessRule(new(LocalSystem, System.Security.AccessControl.FileSystemRights.FullControl, Inheritance, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
-
-        string DirectoryPath = Path.Combine(Path.GetTempPath(), "youtube-dl-gui-auth-" + Guid.NewGuid().ToString("N"));
-        string FilePath = Path.Combine(DirectoryPath, "provider.conf");
-        try {
-            Directory.CreateDirectory(DirectoryPath, DirectorySecurity);
-            File.WriteAllText(FilePath, string.Join(Environment.NewLine, Options), new UTF8Encoding(false));
-            System.Security.AccessControl.FileSecurity FileSecurity = new();
-            FileSecurity.SetAccessRuleProtection(true, false);
-            FileSecurity.AddAccessRule(new(CurrentUser, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            FileSecurity.AddAccessRule(new(LocalSystem, System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.AccessControlType.Allow));
-            File.SetAccessControl(FilePath, FileSecurity);
-            return new ProviderAuthenticationConfig(FilePath, DirectoryPath);
-        }
-        catch {
-            try { if (File.Exists(FilePath)) File.Delete(FilePath); } catch { }
-            try { if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath, true); } catch { }
-            throw;
-        }
+        string path = SensitiveTemp.Create("provider.conf", string.Join(Environment.NewLine, Options));
+        return new ProviderAuthenticationConfig(path);
     }
 
     private static string QuoteConfigValue(string Value) => "'" + Value.Replace("'", "'\"'\"'") + "'";
@@ -567,9 +540,7 @@ internal sealed class ProviderAuthenticationConfig : IDisposable {
     public void Dispose() {
         if (Disposed) return;
         Disposed = true;
-        try { if (File.Exists(FilePath)) File.Delete(FilePath); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Write($"Could not remove temporary provider authentication config: {ex.Message}"); }
-        try { if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath, true); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Write($"Could not remove temporary provider authentication directory: {ex.Message}"); }
+        if (!SensitiveTemp.Remove(FilePath))
+            Log.Write("Could not remove private provider authentication state. Startup cleanup will retry.");
     }
 }

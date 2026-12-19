@@ -55,6 +55,10 @@ Native Download History archives must contain at most 250,000 physical records a
 
 For ordinary downloads, custom options are added to the generated command, not given unconditional precedence over the application's protected settings.
 
+## Temporary sensitive state
+
+Provider authentication configuration and raw session diagnostics are written only into current-user/SYSTEM private temporary directories tagged with the originating process lifetime. Startup removes stale directories only after checking ownership, ACLs, process creation time, expected contents, and file/link type; it never recursively deletes unknown contents or removes state belonging to a live process. Raw diagnostics may contain secrets; exported logs are not automatically deleted. Old versions used untagged authentication directories and legacy session-log names: review those manually after closing all older instances, because the new cleanup cannot establish their ownership/liveness with the same guarantees. If a file is locked or ownership is ambiguous, cleanup leaves it intact and can retry on the next startup.
+
 ## Error reporting
 
 The main application writes only the latest eligible exception to `error.log` when error-file logging is enabled. Older timestamped `ex_*.log` files are not automatically deleted. Detailed-error dialogs can be disabled without changing the diagnostic content of eligible file logs. Suppression applies to nonfatal, nonretriable errors, including thread exceptions; retryable and terminating errors remain visible and are eligible for file logging. The standalone updater retains its separate logging contract.

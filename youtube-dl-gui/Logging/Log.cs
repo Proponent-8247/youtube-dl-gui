@@ -21,8 +21,7 @@ internal static class Log {
     private static readonly object SessionHistorySync = new();
     private static readonly object ErrorFileSync = new();
     private static int ReportingGlobalException;
-    private static readonly string SessionHistoryFilePath = Path.Combine(
-        Path.GetTempPath(), $"youtube-dl-gui-session-{Process.GetCurrentProcess().Id}-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.log");
+    private static string SessionHistoryFilePath = string.Empty;
 
     internal static string SessionHistoryPath => SessionHistoryFilePath;
 
@@ -71,9 +70,7 @@ internal static class Log {
             murrty.controls.BoundedProcessOutput.RawHistorySink = WriteRawProviderHistory;
             AppDomain.CurrentDomain.ProcessExit += (sender, args) => {
                 lock (SessionHistorySync) {
-                    try { File.Delete(SessionHistoryFilePath); }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
+                    if (SessionHistoryFilePath.Length != 0) SensitiveTemp.Remove(SessionHistoryFilePath);
                 }
             };
             EnableLogging();
@@ -247,17 +244,18 @@ internal static class Log {
     private static void InitializeSessionHistory() {
         lock (SessionHistorySync) {
             try {
-                File.WriteAllText(SessionHistoryFilePath,
-                    $"youtube-dl-gui session history started {DateTime.Now:O}{Environment.NewLine}{RawProviderDiagnosticWarning}{Environment.NewLine}",
-                    new UTF8Encoding(false));
+                SensitiveTemp.Scavenge();
+                SessionHistoryFilePath = SensitiveTemp.Create("session.log",
+                    $"youtube-dl-gui session history started {DateTime.Now:O}{Environment.NewLine}{RawProviderDiagnosticWarning}{Environment.NewLine}");
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
         }
     }
 
     internal static void WriteSessionHistory(string Channel, string Message) {
-        if (Message is null) return;
+        if (Message is null || SessionHistoryFilePath.Length == 0) return;
         lock (SessionHistorySync) {
             try {
                 AppendBoundedSessionHistory(SessionHistoryFilePath,
@@ -279,7 +277,7 @@ internal static class Log {
     }
 
     internal static bool ExportSessionHistory(string DestinationPath) {
-        if (DestinationPath.IsNullEmptyWhitespace()) return false;
+        if (DestinationPath.IsNullEmptyWhitespace() || SessionHistoryFilePath.Length == 0) return false;
         lock (SessionHistorySync) {
             try {
                 string Source = Path.GetFullPath(SessionHistoryFilePath);

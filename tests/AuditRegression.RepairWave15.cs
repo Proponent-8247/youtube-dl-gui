@@ -1,5 +1,7 @@
 using System;
 using System.Drawing;
+using System.Diagnostics;
+using System.Linq;
 using System.IO;
 using System.Reflection;
 using System.Security.AccessControl;
@@ -129,6 +131,83 @@ internal static partial class AuditRegression {
         Require(!File.Exists(path), "Provider authentication config survived disposal");
     }
 
+    private static int RunPrivateStateChild(string assembly, string marker, string mode) {
+        try {
+            App = Assembly.LoadFrom(assembly);
+            Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
+            Type log = T("murrty.logging.Log");
+            Call(log, null, "WriteRawProviderHistory", true, "private-session-sentinel");
+            string session = (string)log.GetProperty("SessionHistoryPath", All).GetValue(null, null);
+            if (mode == "sweep") return File.Exists(session) ? 0 : 8;
+            object auth = Wave15Authentication("audit-user", "private-auth-sentinel", "", "");
+            object config = Call(T("youtube_dl_gui.ProviderAuthenticationConfig"), null, "Create", auth);
+            string credential = (string)Get(config, "FilePath");
+            File.WriteAllLines(marker, new[] { session, credential });
+            Thread.Sleep(Timeout.Infinite);
+            GC.KeepAlive(config);
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 9; }
+    }
+
+    private static void PrivateTempRecoveryPreservesLiveAndUnrelatedState() {
+        string root = Path.Combine(Path.GetTempPath(), "private-recovery-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string staleMarker = Path.Combine(root, "stale.txt"), liveMarker = Path.Combine(root, "live.txt");
+        Process stale = null, live = null;
+        string[] stalePaths = null, livePaths = null;
+        Func<string, string, Process> start = (marker, mode) => {
+            var info = new ProcessStartInfo(Self, "--private-state-child " + Escape(App.Location) + " " + Escape(marker) + " " + mode) {
+                UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root
+            };
+            info.EnvironmentVariables["TEMP"] = root;
+            info.EnvironmentVariables["TMP"] = root;
+            return Process.Start(info);
+        };
+        try {
+            stale = start(staleMarker, "hold");
+            PumpUntil(() => File.Exists(staleMarker) && File.ReadAllLines(staleMarker).Length == 2, 10000, "Stale state child did not start");
+            stalePaths = File.ReadAllLines(staleMarker);
+            live = start(liveMarker, "hold");
+            PumpUntil(() => File.Exists(liveMarker) && File.ReadAllLines(liveMarker).Length == 2, 10000, "Live state child did not start");
+            livePaths = File.ReadAllLines(liveMarker);
+            Require(stalePaths.All(File.Exists) && livePaths.All(File.Exists), "Live private state was scavenged");
+            Require(File.ReadAllText(stalePaths[0]).Contains("private-session-sentinel"), "Raw session fixture missing");
+            Require(File.ReadAllText(stalePaths[1]).Contains("private-auth-sentinel"), "Credential fixture missing");
+            foreach (string path in stalePaths.Concat(livePaths))
+                Require(File.GetAccessControl(path).AreAccessRulesProtected, "Private temporary file inherits ACLs");
+            string unrelated = Path.Combine(root, "youtube-dl-gui-private-v2-" + stale.Id + "-" +
+                stale.StartTime.ToUniversalTime().Ticks + "-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(unrelated);
+            File.WriteAllText(Path.Combine(unrelated, "provider.conf"), "unrelated sentinel");
+            string unexpected = Path.Combine(Path.GetDirectoryName(stalePaths[1]), "unrelated.txt");
+            File.WriteAllText(unexpected, "unknown contents");
+            stale.Kill();
+            Require(stale.WaitForExit(5000), "Crash fixture did not terminate");
+            Require(stalePaths.All(File.Exists), "Fixture did not simulate abrupt termination");
+            using (Process restart = start(Path.Combine(root, "restart.txt"), "sweep")) {
+                Require(WaitForHarnessChild(restart, 15000), "Restart fixture hung");
+                Equal(0, restart.ExitCode);
+            }
+            Require(!File.Exists(stalePaths[0]), "Stale session log survived startup");
+            Require(File.Exists(stalePaths[1]) && File.Exists(unexpected), "Unknown directory contents were removed");
+            Require(livePaths.All(File.Exists), "Restart removed another live process's state");
+            Equal("unrelated sentinel", File.ReadAllText(Path.Combine(unrelated, "provider.conf")));
+            File.Delete(unexpected);
+            using (Process restart = start(Path.Combine(root, "restart2.txt"), "sweep")) {
+                Require(WaitForHarnessChild(restart, 15000), "Second restart fixture hung");
+                Equal(0, restart.ExitCode);
+            }
+            Require(!File.Exists(stalePaths[1]), "Stale auth config survived restart");
+            Require(livePaths.All(File.Exists), "Second restart removed live state");
+        }
+        finally {
+            if (stale != null) { StopHarnessProcess(stale); stale.Dispose(); }
+            if (live != null) { StopHarnessProcess(live); live.Dispose(); }
+            Directory.Delete(root, true);
+        }
+    }
+
     private static void NormalDiagnosticUrlsAreRedacted() {
         Type log = T("murrty.logging.Log");
         string source = "https://user:pass@example.invalid/path?ok=1&token=abc123&api_key=def456&signature=ghi789#fragment-secret";
@@ -255,6 +334,7 @@ internal static partial class AuditRegression {
         Test("CURRENT_O008.GenericDownloadSidecarsAreOperationUnique", GenericDownloadSidecarsAreOperationUnique);
         Test("CURRENT_O016.GeneratedProviderArgumentsDoNotExposeSecrets", GeneratedProviderArgumentsDoNotExposeSecrets);
         Test("CURRENT_O016.ProviderAuthenticationConfigIsPrivateAndEphemeral", ProviderAuthenticationConfigIsPrivateAndEphemeral);
+        Test("SECURITY.PrivateTempRecoveryPreservesLiveAndUnrelatedState", PrivateTempRecoveryPreservesLiveAndUnrelatedState);
         Test("CURRENT_O017.NormalDiagnosticUrlsAreRedacted", NormalDiagnosticUrlsAreRedacted);
         Test("SECURITY.ApplicationDiagnosticCallersRedactUrls", ApplicationDiagnosticCallersRedactUrls);
         Test("POLICY_P003.ExecutableTrustRecognizesAuthenticode", ExecutableTrustRecognizesAuthenticode);

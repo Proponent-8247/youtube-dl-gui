@@ -2,7 +2,9 @@
 namespace murrty.controls;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
@@ -132,6 +134,123 @@ internal sealed class ManagedHttpClient : IDisposable {
         using HttpResponseMessage Response = await DownloadClient.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, Token).ConfigureAwait(false);
         if (!Response.IsSuccessStatusCode) throw await GetException(Response, uri, Token).ConfigureAwait(false);
         return await ReadResponseBytes(Response, Token, MaximumBytes).ConfigureAwait(false);
+    }
+
+    // Thumbnail URLs come from untrusted provider metadata. Use a separate,
+    // credential-free transport; never give DNS another chance to change the
+    // address between validation and connecting.
+    internal static async Task<byte[]> DownloadPublicThumbnailAsync(Uri uri, CancellationToken token, int maximumBytes) {
+        using HttpClientHandler handler = new() {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false,
+            UseDefaultCredentials = false,
+            AutomaticDecompression = DecompressionMethods.None,
+        };
+        using HttpClient client = new(handler) { Timeout = DefaultTimeout };
+        return await DownloadPublicThumbnailCoreAsync(uri, token, maximumBytes, ResolveThumbnailAddressesAsync,
+            (request, cancellation) => client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation)).ConfigureAwait(false);
+    }
+
+    private static async Task<IPAddress[]> ResolveThumbnailAddressesAsync(string host, CancellationToken token) {
+        token.ThrowIfCancellationRequested();
+        Task<IPAddress[]> resolution = Dns.GetHostAddressesAsync(host + ".");
+        TaskCompletionSource<bool> cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration registration = token.Register(() => cancelled.TrySetResult(true));
+        if (await Task.WhenAny(resolution, cancelled.Task).ConfigureAwait(false) != resolution) {
+            // The Framework resolver has no cancellation API. Observe late failures.
+            _ = resolution.ContinueWith(t => { _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+            token.ThrowIfCancellationRequested();
+        }
+        return await resolution.ConfigureAwait(false);
+    }
+
+    internal static bool IsPublicThumbnailAddress(IPAddress address) {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+        byte[] b = address.GetAddressBytes();
+        if (address.AddressFamily == AddressFamily.InterNetwork) {
+            return b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224
+                && !(b[0] == 100 && b[1] >= 64 && b[1] <= 127)
+                && !(b[0] == 169 && b[1] == 254)
+                && !(b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                && !(b[0] == 192 && (b[1] == 168
+                    || (b[1] == 0 && (b[2] == 0 || b[2] == 2))
+                    || (b[1] == 88 && b[2] == 99)))
+                && !(b[0] == 198 && (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100)))
+                && !(b[0] == 203 && b[1] == 0 && b[2] == 113);
+        }
+        // Global unicast only. Exclude transition, special-purpose and documentation ranges.
+        return address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId == 0
+            && (b[0] & 0xe0) == 0x20
+            && !(b[0] == 0x20 && b[1] == 0x01 && (b[2] < 2 || (b[2] == 0x0d && b[3] == 0xb8)))
+            && !(b[0] == 0x20 && b[1] == 0x02)
+            && !(b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0);
+    }
+
+    internal static async Task<byte[]> DownloadPublicThumbnailCoreAsync(Uri uri, CancellationToken token, int maximumBytes,
+        Func<string, CancellationToken, Task<IPAddress[]>> resolve,
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) {
+        if (maximumBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(DefaultTimeout);
+        try {
+            for (int hop = 0; hop <= 5; hop++) {
+                deadline.Token.ThrowIfCancellationRequested();
+                if (!uri.IsAbsoluteUri || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+                    || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+                    throw new InvalidDataException("Thumbnail URLs must use HTTP(S) on its standard port without credentials.");
+
+                string host = uri.IdnHost.TrimEnd('.');
+                IPAddress[] addresses;
+                if (IPAddress.TryParse(uri.DnsSafeHost.Trim('[', ']'), out IPAddress literal)) {
+                    addresses = new[] { literal };
+                }
+                else {
+                    if (uri.HostNameType != UriHostNameType.Dns || !host.Contains(".")
+                        || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
+                        || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+                        || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
+                        || host.EndsWith(".home.arpa", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Thumbnail hostname is not public.");
+                    addresses = await resolve(host, deadline.Token).ConfigureAwait(false);
+                }
+                if (addresses.Length == 0 || addresses.Any(a => !IsPublicThumbnailAddress(a)))
+                    throw new InvalidDataException("Thumbnail destination resolves to a non-public address.");
+
+                // Prefer IPv4 when available, otherwise allow a validated global IPv6 address.
+                IPAddress address = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses[0];
+                if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+                Uri pinned = new UriBuilder(uri) { Host = address.ToString(), Fragment = "" }.Uri;
+                using HttpRequestMessage request = new(HttpMethod.Get, pinned);
+                // Framework HttpWebRequest uses the custom Host for TLS SNI and
+                // certificate hostname checking; keep standard TLS validation intact.
+                request.Headers.Host = uri.HostNameType == UriHostNameType.IPv6 ? uri.Host : host;
+                request.Headers.ConnectionClose = true;
+                request.Headers.Accept.ParseAdd("image/*");
+                request.Headers.AcceptEncoding.ParseAdd("gzip");
+                request.Headers.AcceptEncoding.ParseAdd("deflate");
+                request.Headers.UserAgent.ParseAdd("youtube-dl-gui");
+                using HttpResponseMessage response = await send(request, deadline.Token).ConfigureAwait(false);
+                int status = (int)response.StatusCode;
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    if (hop == 5 || response.Headers.Location is null)
+                        throw new InvalidDataException("Thumbnail redirect limit exceeded or redirect has no destination.");
+                    Uri next = new(uri, response.Headers.Location);
+                    if (uri.Scheme == Uri.UriSchemeHttps && next.Scheme != Uri.UriSchemeHttps)
+                        throw new InvalidDataException("Thumbnail HTTPS downgrade refused.");
+                    uri = next;
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode)
+                    throw new HttpRequestException("Thumbnail server returned HTTP " + status + ".");
+                return await ReadResponseBytes(response, deadline.Token, maximumBytes).ConfigureAwait(false);
+            }
+            throw new InvalidDataException("Thumbnail redirect limit exceeded.");
+        }
+        catch (Exception ex) when (deadline.IsCancellationRequested) {
+            token.ThrowIfCancellationRequested();
+            throw new TimeoutException("Thumbnail request did not complete within the permitted time.", ex);
+        }
     }
 
     private DownloadProgressChangedEventArgs GetProgressEventArgs() {

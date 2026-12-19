@@ -8,6 +8,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Threading;
+using System.Threading.Tasks;
 using murrty.controls;
 
 /// <summary>
@@ -174,6 +175,9 @@ internal sealed class YoutubeDlData {
     private static uint ReadBigEndian32(byte[] data, int index) =>
         ((uint)data[index] << 24) | ((uint)data[index + 1] << 16) | ((uint)data[index + 2] << 8) | data[index + 3];
 
+    // Non-serialized per-instance seam for deterministic transport fixtures.
+    internal Func<Uri, CancellationToken, int, Task<byte[]>>? ThumbnailFetcher { get; set; }
+
     public Image? GetThumbnail() => GetThumbnail(CancellationToken.None);
 
     public Image? GetThumbnail(CancellationToken Cancellation) {
@@ -185,8 +189,8 @@ internal sealed class YoutubeDlData {
 
         Uri ThumbnailUri = new(this.ThumbnailLink);
         Log.Write($"Downloading the thumbnail for \"{Log.RedactDiagnosticValue(URL ?? ThumbnailLink)}\".");
-        using ManagedHttpClient Client = new();
-        byte[] ThumbBytes = Client.DownloadBytesTaskAsync(ThumbnailUri, Cancellation, MaximumThumbnailBytes).GetAwaiter().GetResult();
+        Func<Uri, CancellationToken, int, Task<byte[]>> fetch = ThumbnailFetcher ?? ManagedHttpClient.DownloadPublicThumbnailAsync;
+        byte[] ThumbBytes = fetch(ThumbnailUri, Cancellation, MaximumThumbnailBytes).GetAwaiter().GetResult();
 
         // Remote image bytes are untrusted. Always normalize them in an owned external
         // decoder process before passing the normalized output to GDI+.

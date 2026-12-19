@@ -2,6 +2,8 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Net;
+using System.Net.Http;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,7 +13,15 @@ internal static partial class AuditRegression {
     private static object ThumbnailData(Uri uri) {
         object data = New("youtube_dl_gui.YoutubeDlData");
         Set(data.GetType(), data, "ThumbnailLink", uri.AbsoluteUri);
+        Set(data.GetType(), data, "ThumbnailFetcher", (Func<Uri, CancellationToken, int, Task<byte[]>>)FetchLoopbackThumbnail);
         return data;
+    }
+    private static async Task<byte[]> FetchLoopbackThumbnail(Uri uri, CancellationToken token, int max) {
+        object http = HttpClient();
+        try {
+            return await ((Task<byte[]>)Call(http.GetType(), http, "DownloadBytesTaskAsync", uri, token, max)).ConfigureAwait(false);
+        }
+        finally { ((IDisposable)http).Dispose(); }
     }
     private static MethodInfo CancelableThumbnail() {
         MethodInfo method = T("youtube_dl_gui.YoutubeDlData").GetMethod("GetThumbnail", All, null, new[] { typeof(CancellationToken) }, null);
@@ -56,6 +66,73 @@ internal static partial class AuditRegression {
     private static IDisposable UseThumbnailNormalizer() { return new ThumbnailNormalizerScope(); }
 
     static partial void RunThumbnailTests() {
+        Test("SECURITY.ThumbnailTransportRejectsNonPublicDestinations", () => {
+            Type transport = T("murrty.controls.ManagedHttpClient");
+            foreach (string address in new[] { "0.0.0.0", "10.1.2.3", "100.64.0.1", "127.0.0.1", "169.254.169.254",
+                "172.16.0.1", "192.168.1.1", "192.0.2.1", "198.18.0.1", "224.0.0.1", "::1",
+                "::ffff:127.0.0.1", "fc00::1", "fe80::1", "ff02::1", "2001:db8::1", "2002::1" })
+                Equal(false, Call(transport, null, "IsPublicThumbnailAddress", IPAddress.Parse(address)));
+            Equal(true, Call(transport, null, "IsPublicThumbnailAddress", IPAddress.Parse("1.1.1.1")));
+            Equal(true, Call(transport, null, "IsPublicThumbnailAddress", IPAddress.Parse("2606:4700:4700::1111")));
+            using (LoopbackResponse server = new LoopbackResponse(200, new byte[] { 1 }, null, false, "/private")) {
+                object data = New("youtube_dl_gui.YoutubeDlData");
+                Set(data.GetType(), data, "ThumbnailLink", server.Uri.AbsoluteUri);
+                Throws<InvalidDataException>(() => Call(data.GetType(), data, "GetThumbnail"));
+                Require(!server.Sent.WaitOne(0), "Production thumbnail path contacted loopback.");
+            }
+            foreach (string url in new[] { "http://127.1/", "http://169.254.169.254/", "http://[::1]/", "http://10.1.2.3/",
+                "http://localhost/", "http://a.local/", "http://user:password@example.com/", "file:///C:/Windows/test" }) {
+                Throws<InvalidDataException>(() => ((Task<byte[]>)Call(transport, null, "DownloadPublicThumbnailAsync",
+                    new Uri(url), CancellationToken.None, 1024)).GetAwaiter().GetResult());
+            }
+        });
+        Test("SECURITY.ThumbnailTransportPinsDnsAndValidatesRedirects", () => {
+            Type transport = T("murrty.controls.ManagedHttpClient");
+            int resolutions = 0, sends = 0;
+            Func<string, CancellationToken, Task<IPAddress[]>> resolver = (host, ct) => {
+                Equal("cdn.example.invalid", host);
+                resolutions++;
+                return Task.FromResult(new[] { IPAddress.Parse("1.1.1.1") });
+            };
+            Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sender = (request, ct) => {
+                sends++;
+                Equal("1.1.1.1", request.RequestUri.Host);
+                Equal("cdn.example.invalid", request.Headers.Host);
+                Equal(true, request.Headers.ConnectionClose);
+                HttpResponseMessage response = new HttpResponseMessage(HttpStatusCode.Redirect);
+                response.Headers.Location = new Uri("https://127.0.0.1/private");
+                return Task.FromResult(response);
+            };
+            Uri origin = new Uri("https://cdn.example.invalid/start");
+            Throws<InvalidDataException>(() => ((Task<byte[]>)Call(transport, null, "DownloadPublicThumbnailCoreAsync",
+                origin, CancellationToken.None, 1024, resolver, sender)).GetAwaiter().GetResult());
+            Equal(1, sends);
+            Equal(1, resolutions);
+            sends = 0; resolutions = 0;
+            sender = (request, ct) => {
+                sends++;
+                Equal("1.1.1.1", request.RequestUri.Host);
+                Equal("cdn.example.invalid", request.Headers.Host);
+                if (sends == 1) {
+                    HttpResponseMessage redirect = new HttpResponseMessage(HttpStatusCode.Redirect);
+                    redirect.Headers.Location = new Uri("/image", UriKind.Relative);
+                    return Task.FromResult(redirect);
+                }
+                Equal("/image", request.RequestUri.AbsolutePath);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[] { 7, 8 }) });
+            };
+            byte[] result = ((Task<byte[]>)Call(transport, null, "DownloadPublicThumbnailCoreAsync",
+                origin, CancellationToken.None, 1024, resolver, sender)).GetAwaiter().GetResult();
+            Equal(2, sends);
+            Equal(2, resolutions);
+            Equal(2, result.Length);
+            Equal((byte)7, result[0]);
+            resolver = (host, ct) => Task.FromResult(new[] { IPAddress.Parse("1.1.1.1"), IPAddress.Loopback });
+            sends = 0;
+            Throws<InvalidDataException>(() => ((Task<byte[]>)Call(transport, null, "DownloadPublicThumbnailCoreAsync",
+                origin, CancellationToken.None, 1024, resolver, sender)).GetAwaiter().GetResult());
+            Equal(0, sends);
+        });
         Test("N004.ThumbnailDownloadHonorsCancellation", () => {
             MethodInfo method = CancelableThumbnail();
             object http = HttpClient();

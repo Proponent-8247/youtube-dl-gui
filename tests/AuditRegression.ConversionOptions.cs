@@ -146,7 +146,7 @@ internal static partial class AuditRegression {
                     Equal(48d, ((TimeSpan)Get(picker, "TimeSpan")).TotalHours);
                 }
             }
-            using (Control date = (Control)New("youtube_dl_gui.TimePicker")) {
+            using (Control date = (Control)New("murrty.controls.TimePicker")) {
                 Equal(true, Get(date, "DateBasedTime"));
                 Call(date.GetType(), date, "SetValue", 48, 0, 0, 0);
                 Equal(24d, ((TimeSpan)Get(date, "TimeSpan")).TotalHours);

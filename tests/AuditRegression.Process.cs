@@ -123,10 +123,10 @@ internal static partial class AuditRegression {
     }
 
     static partial void RunProcessTests() {
-        Test("METADATA.ProviderJsonFailureIsControlled", ProviderMetadataFailureIsControlled);
         // This console harness has no WinForms message pump. Keep probe logging from
         // synchronously dispatching to the hidden global log form on the test thread.
         Call(T("murrty.logging.Log"), null, "DisableLogging");
+        Test("METADATA.ProviderJsonFailureIsControlled", ProviderMetadataFailureIsControlled);
         Test("D007.YoutubeProbeAbortStopsRoot", () => AbortProbe(false));
         Test("D007.FfprobeAbortStopsRoot", () => AbortProbe(true));
         Test("D007.OwnedRunnerClosesStdin", () => {

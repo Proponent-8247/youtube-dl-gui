@@ -85,7 +85,6 @@
             this.lbSettingsDownloadsUpdatingYtdlType = new System.Windows.Forms.Label();
             this.cbSettingsDownloadsUpdatingYtdlType = new System.Windows.Forms.ComboBox();
             this.chksettingsDownloadsUseYoutubeDlsUpdater = new System.Windows.Forms.CheckBox();
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing = new System.Windows.Forms.CheckBox();
             this.tabDownloadsBatch = new System.Windows.Forms.TabPage();
             this.chkSettingsDownloadsAddDateToBatchDownloadFolders = new System.Windows.Forms.CheckBox();
             this.chkSettingsDownloadsSeparateBatchDownloads = new System.Windows.Forms.CheckBox();
@@ -1049,7 +1048,6 @@
             this.tabDownloadsUpdating.Controls.Add(this.lbSettingsDownloadsUpdatingYtdlType);
             this.tabDownloadsUpdating.Controls.Add(this.cbSettingsDownloadsUpdatingYtdlType);
             this.tabDownloadsUpdating.Controls.Add(this.chksettingsDownloadsUseYoutubeDlsUpdater);
-            this.tabDownloadsUpdating.Controls.Add(this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing);
             this.tabDownloadsUpdating.Location = new System.Drawing.Point(4, 22);
             this.tabDownloadsUpdating.Name = "tabDownloadsUpdating";
             this.tabDownloadsUpdating.Padding = new System.Windows.Forms.Padding(3);
@@ -1103,19 +1101,6 @@
             this.chksettingsDownloadsUseYoutubeDlsUpdater.Text = "chksettingsDownloadsUseYoutubeDlsUpdater";
             this.tipSettings.SetToolTip(this.chksettingsDownloadsUseYoutubeDlsUpdater, "chksettingsDownloadsUseYoutubeDlsUpdater");
             this.chksettingsDownloadsUseYoutubeDlsUpdater.UseVisualStyleBackColor = true;
-            // 
-            // chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing
-            // 
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.AutoSize = true;
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Enabled = false;
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Location = new System.Drawing.Point(6, 78);
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Name = "chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing";
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Size = new System.Drawing.Size(369, 17);
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.TabIndex = 11;
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Text = "chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing";
-            this.tipSettings.SetToolTip(this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing, "chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing");
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.UseVisualStyleBackColor = true;
-            this.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Visible = false;
             // 
             // tabDownloadsBatch
             // 
@@ -1971,7 +1956,6 @@
         private System.Windows.Forms.Label lbSepDownloads;
         private System.Windows.Forms.CheckBox chkSettingsDownloadsSeparateDownloadsToDifferentFolders;
         private System.Windows.Forms.CheckBox chkSettingsDownloadsSaveFormatQuality;
-        private System.Windows.Forms.CheckBox chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing;
         private System.Windows.Forms.Button btnSettingsRedownloadYoutubeDl;
         private System.Windows.Forms.CheckBox chkSettingsConverterDetectOutputFileType;
         private System.Windows.Forms.Label lbSettingsDownloadsFileNameSchema;

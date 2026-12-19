@@ -245,8 +245,6 @@ public partial class frmSettings : LocalizedForm {
         tipSettings.SetToolTip(cbSettingsDownloadsUpdatingYtdlType, Language.cbSettingsDownloadsUpdatingYtdlTypeHint);
         llbSettingsDownloadsYtdlTypeViewRepo.Text = Language.llbSettingsDownloadsYtdlTypeViewRepo;
         tipSettings.SetToolTip(llbSettingsDownloadsYtdlTypeViewRepo, Language.llbSettingsDownloadsYtdlTypeViewRepoHint);
-        chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Text = Language.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing;
-        tipSettings.SetToolTip(chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing, Language.chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosingHint);
 
         chkSettingsDownloadsSeparateBatchDownloads.Text = Language.chkSettingsDownloadsSeparateBatchDownloads;
         tipSettings.SetToolTip(chkSettingsDownloadsSeparateBatchDownloads, Language.chkSettingsDownloadsSeparateBatchDownloadsHint);
@@ -509,7 +507,6 @@ public partial class frmSettings : LocalizedForm {
         numSettingsDownloadsFragmentThreads.Value = RestoreSettingValue(numSettingsDownloadsFragmentThreads, Downloads.FragmentThreads);
         chksettingsDownloadsUseYoutubeDlsUpdater.Checked = Downloads.useYtdlUpdater;
         cbSettingsDownloadsUpdatingYtdlType.SelectedIndex = Downloads.YtdlType;
-        chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Checked = Downloads.deleteYtdlOnClose;
         chkSettingsDownloadsSeparateBatchDownloads.Checked = Downloads.SeparateBatchDownloads;
         chkSettingsDownloadsAddDateToBatchDownloadFolders.Checked = Downloads.AddDateToBatchDownloadFolders;
         chkExtendedPreferExtendedDialog.Checked = Downloads.ExtendedDownloaderPreferExtendedForm;
@@ -636,7 +633,6 @@ public partial class frmSettings : LocalizedForm {
             RefreshYtdl = true;
         }
         IniProvider.SetSetting(Downloads.YtdlType, v => Downloads.YtdlType = v, cbSettingsDownloadsUpdatingYtdlType.SelectedIndex);
-        IniProvider.SetSetting(Downloads.deleteYtdlOnClose, v => Downloads.deleteYtdlOnClose = v, chkSettingsDownloadsAutomaticallyDeleteYoutubeDlWhenClosing.Checked);
         IniProvider.SetSetting(Downloads.SeparateBatchDownloads, v => Downloads.SeparateBatchDownloads = v, chkSettingsDownloadsSeparateBatchDownloads.Checked);
         IniProvider.SetSetting(Downloads.AddDateToBatchDownloadFolders, v => Downloads.AddDateToBatchDownloadFolders = v, chkSettingsDownloadsAddDateToBatchDownloadFolders.Checked);
         IniProvider.SetSetting(Downloads.ExtendedDownloaderPreferExtendedForm, v => Downloads.ExtendedDownloaderPreferExtendedForm = v, chkExtendedPreferExtendedDialog.Checked);
@@ -713,6 +709,13 @@ public partial class frmSettings : LocalizedForm {
                 tcMain.SelectedTab = tabSettingsGeneral;
                 return;
             }
+        }
+        // Processing forms and background tool updates consume the runtime
+        // configuration. Do not expose staged cache values to an active action.
+        if (Program.HasRunningActions) {
+            HistoryPrompt("Close active download/conversion windows and wait for background operations before saving settings.",
+                "Settings not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
         }
         try {
             SaveSettings();

@@ -1023,6 +1023,7 @@ internal static partial class AuditRegression {
             Call(T("youtube_dl_gui.Language"), null, "LoadInternalEnglish");
             Type general = T("youtube_dl_gui.General"), downloads = T("youtube_dl_gui.Downloads");
             Type errors = T("youtube_dl_gui.Errors");
+            Require(downloads.GetProperty("deleteYtdlOnClose", All) == null, "Obsolete provider-deletion setting remains active");
             bool expected = mode == "read";
             Equal(expected, general.GetProperty("ClearURLOnDownload", All).GetValue(null, null));
             Equal(expected ? "127.0.0.1" : "old proxy", downloads.GetProperty("ProxyIP", All).GetValue(null, null));
@@ -1053,6 +1054,15 @@ internal static partial class AuditRegression {
 
                 proxy.Text = "127.0.0.1";
                 warning = null;
+                Type program = T("youtube_dl_gui.Program");
+                Call(program, null, "BeginBackgroundAction");
+                try {
+                    Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
+                    Require(!form.IsDisposed && warning != null && warning.Contains("background operations"), "Settings save allowed during a registered background action");
+                    Require(File.ReadAllBytes("youtube-dl-gui.ini").SequenceEqual(before), "Busy Settings save touched the real profile");
+                }
+                finally { Call(program, null, "EndBackgroundAction"); }
+                warning = null;
                 Call(type, form, "btnSettingsSave_Click", form, EventArgs.Empty);
                 Require(form.IsDisposed, "Valid Settings retry did not complete");
                 Equal(null, warning);
@@ -1071,7 +1081,7 @@ internal static partial class AuditRegression {
         Directory.CreateDirectory(root);
         try {
             File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"),
-                "[General]\r\nClearURLOnDownload=False\r\nSaveCustomArgs=0\r\n[Downloads]\r\nProxyIP=old proxy\r\n[Errors]\r\ndetailedErrors=False\r\n[DownloadHistory]\r\nEnabled=False\r\nEverEnabled=False\r\n");
+                "[General]\r\nClearURLOnDownload=False\r\nSaveCustomArgs=0\r\n[Downloads]\r\nProxyIP=old proxy\r\ndeleteYtdlOnClose=True\r\n[Errors]\r\ndetailedErrors=False\r\n[DownloadHistory]\r\nEnabled=False\r\nEverEnabled=False\r\n");
             foreach (string mode in new[] { "write", "read" }) {
                 using (Process child = Process.Start(new ProcessStartInfo(Self,
                     "--settings-transaction-child " + Escape(App.Location) + " " + mode) {

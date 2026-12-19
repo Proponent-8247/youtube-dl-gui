@@ -18,9 +18,6 @@ internal static class Downloads {
         fSaveFormatQuality =
             IniProvider.Read(SaveFormatQuality, true, ConfigName);
 
-        fdeleteYtdlOnClose =
-            IniProvider.Read(deleteYtdlOnClose, false, ConfigName);
-
         fuseYtdlUpdater =
             IniProvider.Read(useYtdlUpdater, false, ConfigName);
 
@@ -182,17 +179,6 @@ internal static class Downloads {
         }
     }
     private static bool fSaveFormatQuality;
-
-    public static bool deleteYtdlOnClose {
-        get => fdeleteYtdlOnClose;
-        set {
-            if (fdeleteYtdlOnClose != value) {
-                IniProvider.Write(value, ConfigName, nameof(deleteYtdlOnClose));
-                fdeleteYtdlOnClose = value;
-            }
-        }
-    }
-    private static bool fdeleteYtdlOnClose;
 
     public static bool useYtdlUpdater {
         get => fuseYtdlUpdater;

@@ -57,7 +57,7 @@ For ordinary downloads, custom options are added to the generated command, not g
 
 ## Settings persistence
 
-Settings Save stages the complete configuration in a sibling profile and atomically publishes it only after all changed values have been written and validated. A failed staging operation restores the changed in-memory settings and retains the prior INI. Provider and updater preferences remain unsaved until Save; save or revert changes before starting a tool update. If an unrelated process renames an INI into place during publication, its displaced file is retained for recovery.
+Settings Save stages the complete configuration in a sibling profile and atomically publishes it only after all changed values have been written and validated. A failed staging operation restores the changed in-memory settings and retains the prior INI. Provider and updater preferences remain unsaved until Save; save or revert changes before starting a tool update. Close processing windows and allow background operations to finish before saving settings. Automatic provider deletion on shutdown is unsupported: the old hidden setting has been removed, and legacy INI values are ignored rather than used to delete installed executables. If an unrelated process renames an INI into place during publication, its displaced file is retained for recovery.
 
 ## Temporary sensitive state
 

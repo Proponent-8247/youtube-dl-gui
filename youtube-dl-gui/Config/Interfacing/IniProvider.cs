@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Drawing;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Security.AccessControl;
 using System.Text;
 
 [SuppressMessage("Roslynator", "RCS1163:Unused parameter", Justification = "<Pending>")]
@@ -44,12 +45,17 @@ internal static class IniProvider {
                     throw new IOException("Settings will not replace a linked INI file.");
             }
             try {
-                using (FileStream output = new(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                // Copy the old profile only into a stage that already has its
+                // access rules. Never briefly expose a less-restricted copy.
+                using (FileStream output = original is null
+                    ? new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                    : new FileStream(stage, FileMode.CreateNew, FileSystemRights.Write,
+                        FileShare.None, 4096, FileOptions.None,
+                        File.GetAccessControl(IniPath, AccessControlSections.Access))) {
                     ownsStage = true;
                     original?.CopyTo(output);
                     output.Flush(true);
                 }
-                if (original is not null) File.SetAccessControl(stage, File.GetAccessControl(IniPath));
                 SettingsStage = stage;
                 SettingsUndo = new();
                 apply();

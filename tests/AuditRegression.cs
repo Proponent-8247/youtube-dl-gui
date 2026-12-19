@@ -157,6 +157,8 @@ internal static partial class AuditRegression {
             return RunUpdaterFatalChild(args[1], args[2], args[3]);
         if (args.Length == 3 && args[0] == "--conversion-guard-child")
             return RunExtendedConverterGuardChild(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--clipboard-exit-child")
+            return RunActualClipboardExitChild(args[1], args[2]);
         if (args.Contains("--simulate") || args.Contains("-show_streams")) {
             string mode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
             string pidPath = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");

@@ -1,6 +1,5 @@
 ﻿#nullable enable
 namespace youtube_dl_gui;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Windows.Forms;
 public partial class frmBatchConverter : LocalizedProcessingForm {
@@ -8,13 +7,14 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
     private readonly List<string> OutputFiles = [];
     private readonly List<string?> Arguments = [];
     private readonly object ConversionQueueSync = new();
+    private int QueuedInputCharacters;
 
-    [MemberNotNullWhen(true, nameof(ConversionThread), nameof(Converter))]
     private bool InProgress { get; set; }
 
-    private bool AbortConversions;
+    private volatile bool AbortConversions;
+    private bool CloseWhenFinished;
     private Thread? ConversionThread;
-    private frmConverter? Converter;
+    private volatile frmConverter? Converter;
     private ConvertInfo? NewInfo;
 
     public frmBatchConverter() {
@@ -100,9 +100,21 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
             }
         }
     }
-    private void AddItem() {
+    private bool AddItem() {
         if (!string.IsNullOrWhiteSpace(txtBatchConverterInputFile.Text) && !string.IsNullOrWhiteSpace(txtBatchConverterOutputFile.Text)) {
-            ListViewItem NewQueue = new($" {txtBatchConverterInputFile.Text}");
+            string input = txtBatchConverterInputFile.Text;
+            string output = txtBatchConverterOutputFile.Text;
+            string argument = txtBatchConverterCustomConversionArguments.Text;
+            string? admissionError = BatchHelper.QueueAdmissionError(InputFiles.Count, QueuedInputCharacters, input, argument);
+            if (admissionError is null && (output.Length > BatchHelper.QueueMaxLinkCharacters ||
+                (long)QueuedInputCharacters + input.Length + output.Length + argument.Length > BatchHelper.QueueMaxInputCharacters))
+                admissionError = "Queue output path exceeds the per-item or aggregate character limit.";
+            if (admissionError is not null) {
+                Log.Write(admissionError);
+                Log.MessageBox(admissionError);
+                return false;
+            }
+            ListViewItem NewQueue = new($" {input}");
             NewQueue.SubItems.Add(txtBatchConverterOutputFile.Text);
             string? CustomArgument = null;
             if (string.IsNullOrWhiteSpace(txtBatchConverterCustomConversionArguments.Text)) {
@@ -118,16 +130,20 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
                 InputFiles.Add(txtBatchConverterInputFile.Text);
                 OutputFiles.Add(txtBatchConverterOutputFile.Text);
                 Arguments.Add(CustomArgument);
+                QueuedInputCharacters += input.Length + output.Length + (CustomArgument?.Length ?? 0);
                 lvBatchConvertQueue.Items.Add(NewQueue);
             }
             btnBatchConverterStartStopExit.Enabled = true;
+            return true;
         }
+        return false;
     }
     private void RemoveItemsFromList() {
         if (lvBatchConvertQueue.SelectedIndices.Count > 0 && !InProgress) {
             for (int i = lvBatchConvertQueue.Items.Count - 1; i >= 0; i--) {
                 if (lvBatchConvertQueue.Items[i].Selected) {
                     lvBatchConvertQueue.Items[i].Remove();
+                    QueuedInputCharacters -= InputFiles[i].Length + OutputFiles[i].Length + (Arguments[i]?.Length ?? 0);
                     InputFiles.RemoveAt(i);
                     OutputFiles.RemoveAt(i);
                     Arguments.RemoveAt(i);
@@ -150,98 +166,119 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
 
     private void btnBatchConverterStartStopExit_Click(object sender, EventArgs e) {
         if (InProgress) {
-            if (Converter is not null && !Converter.IsDisposed && Converter.IsHandleCreated) {
-                Converter.Invoke((Action)delegate {
-                    Converter.Abort();
-                });
-            }
+            RequestBatchStop();
         }
         else if (lvBatchConvertQueue.Items.Count > 0) {
             Log.Write($"Starting batch conversion with {lvBatchConvertQueue.Items.Count} links to download.");
             InProgress = true;
             AbortConversions = false;
+            CloseWhenFinished = false;
+            int WorkCount = InputFiles.Count;
+            // Entries appended during this run are queued for the next Start.
+            Log.Write("Batch workset captured; new entries will wait for the next run.");
+            btnBatchConverterRemoveSelected.Enabled = false;
             btnBatchConverterStartStopExit.Text = Language.GenericStop;
             sbBatchConverter.Text = Language.sbBatchConverterConverting;
             ConversionThread = new(() => {
-                for (int i = 0; ; i++) {
-                    string InputFile;
-                    string OutputFile;
-                    string? CustomArgument;
-                    lock (ConversionQueueSync) {
-                        if (i >= InputFiles.Count) {
-                            break;
+                int CurrentIndex = -1;
+                try {
+                    for (int i = 0; i < WorkCount && !AbortConversions; i++) {
+                        CurrentIndex = i;
+                        string InputFile;
+                        string OutputFile;
+                        string? CustomArgument;
+                        lock (ConversionQueueSync) {
+                            InputFile = InputFiles[i];
+                            OutputFile = OutputFiles[i];
+                            CustomArgument = Arguments[i];
                         }
 
-                        InputFile = InputFiles[i];
-                        OutputFile = OutputFiles[i];
-                        CustomArgument = Arguments[i];
+                        lvBatchConvertQueue.Invoke((Action)delegate {
+                            lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Processing;
+                        });
+                        NewInfo = new(InputFile, OutputFile) {
+                            BatchConversion = true,
+                        };
+
+                        if (CustomArgument.IsNullEmptyWhitespace()) {
+                            NewInfo.Type = ConversionType.FfmpegDefault;
+                        }
+                        else {
+                            NewInfo.Type = ConversionType.Custom;
+                            NewInfo.CustomArguments = CustomArgument;
+                        }
+
+                        if (AbortConversions) {
+                            lvBatchConvertQueue.Invoke((Action)(() => lvBatchConvertQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting));
+                            break;
+                        }
+                        using frmConverter current = new(NewInfo) {
+                            BatchCancellationRequested = () => AbortConversions
+                        };
+                        Converter = current;
+                        DialogResult ConversionResult;
+                        try { ConversionResult = current.ShowDialog(); }
+                        finally { Converter = null; }
+                        switch (ConversionResult) {
+                            case DialogResult.Yes: {
+                                lvBatchConvertQueue.Invoke((Action)delegate {
+                                    lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Finished;
+                                });
+                            } break;
+
+                            case DialogResult.No: {
+                                lvBatchConvertQueue.Invoke((Action)delegate {
+                                    lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Errored;
+                                });
+                            } break;
+
+                            case DialogResult.Abort: {
+                                lvBatchConvertQueue.Invoke((Action)delegate {
+                                    lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Waiting;
+                                });
+                                Log.Write($"Batch conversion aborted, {i} conversion finished.");
+                                AbortConversions = true;
+                            } break;
+
+                            case DialogResult.Ignore: {
+                                lvBatchConvertQueue.Invoke((Action)delegate {
+                                    lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Waiting;
+                                });
+                            } break;
+
+                            default: {
+                                lvBatchConvertQueue.Invoke((Action)delegate {
+                                    lvBatchConvertQueue.Items[i].ImageIndex = (int)(AbortConversions ? StatusIcon.Waiting : StatusIcon.Errored);
+                                });
+                            } break;
+                        }
+
+                        if (AbortConversions)
+                            break;
                     }
-
-                    lvBatchConvertQueue.Invoke((Action)delegate {
-                        lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Processing;
-                    });
-                    NewInfo = new(InputFile, OutputFile) {
-                        BatchConversion = true,
-                    };
-
-                    if (CustomArgument.IsNullEmptyWhitespace()) {
-                        NewInfo.Type = ConversionType.FfmpegDefault;
-                    }
-                    else {
-                        NewInfo.Type = ConversionType.Custom;
-                        NewInfo.CustomArguments = CustomArgument;
-                    }
-
-                    Converter = new(NewInfo);
-                    switch (Converter.ShowDialog()) {
-                        case DialogResult.Yes: {
-                            lvBatchConvertQueue.Invoke((Action)delegate {
-                                lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Finished;
-                            });
-                        } break;
-
-                        case DialogResult.No: {
-                            lvBatchConvertQueue.Invoke((Action)delegate {
-                                lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Errored;
-                            });
-                        } break;
-
-                        case DialogResult.Abort: {
-                            lvBatchConvertQueue.Invoke((Action)delegate {
-                                lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Waiting;
-                            });
-                            Log.Write($"Batch conversion aborted, {i} conversion finished.");
-                            AbortConversions = true;
-                        } break;
-
-                        case DialogResult.Ignore: {
-                            lvBatchConvertQueue.Invoke((Action)delegate {
-                                lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Waiting;
-                            });
-                        } break;
-
-                        default: {
-                            lvBatchConvertQueue.Invoke((Action)delegate {
-                                lvBatchConvertQueue.Items[i].ImageIndex = StatusIcon.Finished;
-                            });
-                        } break;
-                    }
-
-                    if (AbortConversions)
-                        break;
                 }
-                lvBatchConvertQueue.Invoke((Action)delegate {
-                    if (AbortConversions) {
-                        sbBatchConverter.Text = Language.sbBatchConverterAborted;
+                catch (Exception ex) {
+                    AbortConversions = true;
+                    Log.Write("Batch conversion worker failed: " + ex.GetType().Name);
+                    if (CurrentIndex >= 0 && !this.IsDisposed && this.IsHandleCreated)
+                        lvBatchConvertQueue.Invoke((Action)(() => lvBatchConvertQueue.Items[CurrentIndex].ImageIndex = (int)StatusIcon.Errored));
+                }
+                finally {
+                    if (!this.IsDisposed && this.IsHandleCreated) {
+                        try {
+                            this.BeginInvoke((Action)(() => {
+                                if (this.IsDisposed) return;
+                                InProgress = false;
+                                sbBatchConverter.Text = AbortConversions ? Language.sbBatchConverterAborted : Language.sbBatchConverterFinished;
+                                btnBatchConverterStartStopExit.Text = Language.GenericStart;
+                                btnBatchConverterRemoveSelected.Enabled = lvBatchConvertQueue.SelectedItems.Count > 0;
+                                System.Media.SystemSounds.Exclamation.Play();
+                                if (CloseWhenFinished) Close();
+                            }));
+                        }
+                        catch (InvalidOperationException) { }
                     }
-                    else {
-                        sbBatchConverter.Text = Language.sbBatchConverterFinished;
-                    }
-                    btnBatchConverterStartStopExit.Text = Language.GenericStart;
-                });
-                System.Media.SystemSounds.Exclamation.Play();
-                InProgress = false;
-                Log.Write("Batch conversion finished running.");
+                }
             }) {
                 Name = "Conversion thread",
             };
@@ -251,12 +288,11 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
     }
 
     private void lvBatchConvertQueue_SelectedIndexChanged(object sender, EventArgs e) {
-        btnBatchConverterRemoveSelected.Enabled = lvBatchConvertQueue.SelectedItems.Count > 0;
+        btnBatchConverterRemoveSelected.Enabled = !InProgress && lvBatchConvertQueue.SelectedItems.Count > 0;
     }
 
     private void btnBatchConverterAdd_Click(object sender, EventArgs e) {
-        AddItem();
-        if (!Program.DebugMode) {
+        if (AddItem() && !Program.DebugMode) {
             txtBatchConverterInputFile.Clear();
             txtBatchConverterOutputFile.Clear();
         }
@@ -288,14 +324,25 @@ public partial class frmBatchConverter : LocalizedProcessingForm {
         }
     }
 
+    private void RequestBatchStop() {
+        AbortConversions = true;
+        frmConverter? current = Converter;
+        if (current is null || current.IsDisposed || !current.IsHandleCreated) return;
+        try {
+            current.BeginInvoke((Action)(() => {
+                if (!current.IsDisposed) current.Close();
+            }));
+        }
+        catch (InvalidOperationException) {
+            // Child closed or has not created its handle. The sticky flag still stops the batch.
+        }
+    }
+
     private void frmBatchConverter_FormClosing(object sender, FormClosingEventArgs e) {
         if (InProgress) {
             e.Cancel = true;
-            if (Converter is not null && !Converter.IsDisposed && Converter.IsHandleCreated) {
-                Converter.Invoke((Action)delegate {
-                    Converter.Abort();
-                });
-            }
+            CloseWhenFinished = true;
+            RequestBatchStop();
         }
         else {
             this.Dispose();

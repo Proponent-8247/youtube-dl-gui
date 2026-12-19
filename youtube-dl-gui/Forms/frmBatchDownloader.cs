@@ -1,6 +1,5 @@
 ﻿#nullable enable
 namespace youtube_dl_gui;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Windows.Forms;
 public partial class frmBatchDownloader : LocalizedProcessingForm {
@@ -17,12 +16,12 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
     private int QueuedInputCharacters;
 
     // Bool if the batch download is in progress
-    [MemberNotNullWhen(true, nameof(DownloadThread), nameof(Downloader), nameof(NewInfo))]
     private bool InProgress { get; set; }
 
-    private bool AbortDownload;
+    private volatile bool AbortDownload;
+    private bool CloseWhenFinished;
     private Thread? DownloadThread;                         // The thread for the batch downloader.
-    private frmDownloader? Downloader;                      // The Downloader form that will be around. Will be disposed if aborted.
+    private volatile frmDownloader? Downloader;                      // The Downloader form that will be around. Will be disposed if aborted.
     private DownloadInfo? NewInfo;                          // The info of the download
     private bool ClipboardScannerActive;                    // Whether the clipboard scanner is active.
 
@@ -124,14 +123,25 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
         chkBatchDownloadClipboardScanVerifyLinks.Checked = Batch.ClipboardScannerVerifyLinks;
     }
 
+    private void RequestBatchStop() {
+        AbortDownload = true;
+        frmDownloader? current = Downloader;
+        if (current is null || current.IsDisposed || !current.IsHandleCreated) return;
+        try {
+            current.BeginInvoke((Action)(() => {
+                if (!current.IsDisposed) current.Close();
+            }));
+        }
+        catch (InvalidOperationException) {
+            // Child closed or has not created its handle. The sticky flag still stops the batch.
+        }
+    }
+
     private void frmBatchDownloader_FormClosing(object sender, FormClosingEventArgs e) {
         if (InProgress) {
             e.Cancel = true;
-            if (Downloader is not null && !Downloader.IsDisposed && Downloader.IsHandleCreated) {
-                Downloader.Invoke((Action)delegate {
-                    Downloader.RetryOrAbort();
-                });
-            }
+            CloseWhenFinished = true;
+            RequestBatchStop();
             return;
         }
 
@@ -323,121 +333,140 @@ public partial class frmBatchDownloader : LocalizedProcessingForm {
 
     private void btnBatchDownloadStartStopExit_Click(object sender, EventArgs e) {
         if (InProgress) {
-            if (Downloader is not null && !Downloader.IsDisposed && Downloader.IsHandleCreated) {
-                Downloader.Invoke((Action)delegate {
-                    Downloader.RetryOrAbort();
-                });
-            }
+            RequestBatchStop();
         }
         else if (DownloadUrls.Count > 0) {
             Log.Write($"Starting batch download with {DownloadUrls.Count} links to download.");
             InProgress = true;
             AbortDownload = false;
+            CloseWhenFinished = false;
+            int WorkCount = DownloadUrls.Count;
+            // Entries appended during this run are queued for the next Start.
+            Log.Write("Batch workset captured; new entries will wait for the next run.");
             btnBatchDownloadRemoveSelected.Enabled = false;
             btnBatchDownloadStartStopExit.Text = Language.GenericStop;
             string BatchTime = BatchHelper.CreateBatchId();
             DownloadThread = new(() => {
-                for (int i = 0; ; i++) {
-                    string DownloadUrl;
-                    int DownloadTypeValue;
-                    string DownloadArgument;
-                    int DownloadQualityValue;
-                    int DownloadFormatValue;
-                    bool DownloadSoundVbrValue;
-                    lock (DownloadQueueSync) {
-                        if (i >= DownloadUrls.Count) {
+                int CurrentIndex = -1;
+                try {
+                    for (int i = 0; i < WorkCount && !AbortDownload; i++) {
+                        CurrentIndex = i;
+                        string DownloadUrl;
+                        int DownloadTypeValue;
+                        string DownloadArgument;
+                        int DownloadQualityValue;
+                        int DownloadFormatValue;
+                        bool DownloadSoundVbrValue;
+                        lock (DownloadQueueSync) {
+                            DownloadUrl = DownloadUrls[i];
+                            DownloadTypeValue = DownloadTypes[i];
+                            DownloadArgument = DownloadArgs[i];
+                            DownloadQualityValue = DownloadQuality[i];
+                            DownloadFormatValue = DownloadFormat[i];
+                            DownloadSoundVbrValue = DownloadSoundVBR[i];
+                        }
+                        Log.WriteQueueHistory("PROCESS", DownloadUrl);
+
+                        NewInfo = new DownloadInfo(DownloadUrl) {
+                            BatchDownload = true,
+                            BatchTime = BatchTime,
+                        };
+                        switch (DownloadTypeValue) {
+                            case 0:
+                                NewInfo.Type = DownloadType.Video;
+                                NewInfo.VideoQuality = (VideoQualityType)DownloadQualityValue;
+                                NewInfo.VideoFormat = (VideoFormatType)DownloadFormatValue;
+                                NewInfo.SkipAudioForVideos = !DownloadSoundVbrValue;
+                                break;
+                            case 1:
+                                NewInfo.Type = DownloadType.Audio;
+                                if (DownloadSoundVbrValue) {
+                                    NewInfo.UseVBR = true;
+                                    NewInfo.AudioVBRQuality = (AudioVBRQualityType)DownloadQualityValue;
+                                }
+                                else {
+                                    NewInfo.UseVBR = false;
+                                    NewInfo.AudioCBRQuality = (AudioCBRQualityType)DownloadQualityValue;
+                                }
+                                NewInfo.AudioFormat = (AudioFormatType)DownloadFormatValue;
+                                break;
+                            case 2:
+                                NewInfo.Type = DownloadType.Custom;
+                                NewInfo.CustomArguments = DownloadArgument;
+                                break;
+                            default:
+                                continue;
+                        }
+                        this.Invoke((Action)delegate {
+                            lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Processing;
+                            sbBatchDownloader.Text = Language.sbBatchDownloaderDownloading;
+                        });
+                        if (AbortDownload) {
+                            lvBatchDownloadQueue.Invoke((Action)(() => lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting));
                             break;
                         }
-
-                        DownloadUrl = DownloadUrls[i];
-                        DownloadTypeValue = DownloadTypes[i];
-                        DownloadArgument = DownloadArgs[i];
-                        DownloadQualityValue = DownloadQuality[i];
-                        DownloadFormatValue = DownloadFormat[i];
-                        DownloadSoundVbrValue = DownloadSoundVBR[i];
+                        using frmDownloader current = new(NewInfo) {
+                            BatchCancellationRequested = () => AbortDownload
+                        };
+                        Downloader = current;
+                        DialogResult DownloadResult;
+                        try { DownloadResult = current.ShowDialog(); }
+                        finally { Downloader = null; }
+                        Log.WriteQueueHistory($"RESULT={DownloadResult}", DownloadUrl);
+                        switch (DownloadResult) {
+                            case DialogResult.Yes:
+                                this.Invoke((Action)delegate {
+                                    lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Finished;
+                                });
+                                break;
+                            case DialogResult.No:
+                                this.Invoke((Action)delegate {
+                                    lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Errored;
+                                });
+                                break;
+                            case DialogResult.Abort:
+                                this.Invoke((Action)delegate {
+                                    lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting;
+                                });
+                                Log.Write($"Batch download aborted, {i} conversion finished.");
+                                AbortDownload = true;
+                                break;
+                            case DialogResult.Ignore:
+                                this.Invoke((Action)delegate {
+                                    lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting;
+                                });
+                                break;
+                            default:
+                                this.Invoke((Action)delegate {
+                                    lvBatchDownloadQueue.Items[i].ImageIndex = (int)(AbortDownload ? StatusIcon.Waiting : StatusIcon.Errored);
+                                });
+                                break;
+                        }
+                        if (AbortDownload) { break; }
                     }
-                    Log.WriteQueueHistory("PROCESS", DownloadUrl);
-
-                    NewInfo = new DownloadInfo(DownloadUrl) {
-                        BatchDownload = true,
-                        BatchTime = BatchTime,
-                    };
-                    switch (DownloadTypeValue) {
-                        case 0:
-                            NewInfo.Type = DownloadType.Video;
-                            NewInfo.VideoQuality = (VideoQualityType)DownloadQualityValue;
-                            NewInfo.VideoFormat = (VideoFormatType)DownloadFormatValue;
-                            NewInfo.SkipAudioForVideos = !DownloadSoundVbrValue;
-                            break;
-                        case 1:
-                            NewInfo.Type = DownloadType.Audio;
-                            if (DownloadSoundVbrValue) {
-                                NewInfo.UseVBR = true;
-                                NewInfo.AudioVBRQuality = (AudioVBRQualityType)DownloadQualityValue;
-                            }
-                            else {
-                                NewInfo.UseVBR = false;
-                                NewInfo.AudioCBRQuality = (AudioCBRQualityType)DownloadQualityValue;
-                            }
-                            NewInfo.AudioFormat = (AudioFormatType)DownloadFormatValue;
-                            break;
-                        case 2:
-                            NewInfo.Type = DownloadType.Custom;
-                            NewInfo.CustomArguments = DownloadArgument;
-                            break;
-                        default:
-                            continue;
-                    }
-                    this.Invoke((Action)delegate {
-                        lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Processing;
-                        sbBatchDownloader.Text = Language.sbBatchDownloaderDownloading;
-                    });
-                    Downloader = new frmDownloader(NewInfo);
-                    DialogResult DownloadResult = Downloader.ShowDialog();
-                    Log.WriteQueueHistory($"RESULT={DownloadResult}", DownloadUrl);
-                    switch (DownloadResult) {
-                        case DialogResult.Yes:
-                            this.Invoke((Action)delegate {
-                                lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Finished;
-                            });
-                            break;
-                        case DialogResult.No:
-                            this.Invoke((Action)delegate {
-                                lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Errored;
-                            });
-                            break;
-                        case DialogResult.Abort:
-                            this.Invoke((Action)delegate {
-                                lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting;
-                            });
-                            Log.Write($"Batch download aborted, {i} conversion finished.");
-                            AbortDownload = true;
-                            break;
-                        case DialogResult.Ignore:
-                            this.Invoke((Action)delegate {
-                                lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Waiting;
-                            });
-                            break;
-                        default:
-                            this.Invoke((Action)delegate {
-                                lvBatchDownloadQueue.Items[i].ImageIndex = (int)StatusIcon.Finished;
-                            });
-                            break;
-                    }
-                    if (AbortDownload) { break; }
                 }
-                this.Invoke((Action)delegate {
-                    if (AbortDownload) {
-                        sbBatchDownloader.Text = Language.sbBatchDownloaderAborted;
+                catch (Exception ex) {
+                    AbortDownload = true;
+                    Log.Write("Batch download worker failed: " + ex.GetType().Name);
+                    if (CurrentIndex >= 0 && !this.IsDisposed && this.IsHandleCreated)
+                        lvBatchDownloadQueue.Invoke((Action)(() => lvBatchDownloadQueue.Items[CurrentIndex].ImageIndex = (int)StatusIcon.Errored));
+                }
+                finally {
+                    if (!this.IsDisposed && this.IsHandleCreated) {
+                        try {
+                            this.BeginInvoke((Action)(() => {
+                                if (this.IsDisposed) return;
+                                InProgress = false;
+                                sbBatchDownloader.Text = AbortDownload ? Language.sbBatchDownloaderAborted : Language.sbBatchDownloaderFinished;
+                                btnBatchDownloadStartStopExit.Text = Language.GenericStart;
+                                btnBatchDownloadRemoveSelected.Enabled = lvBatchDownloadQueue.SelectedItems.Count > 0;
+                                System.Media.SystemSounds.Exclamation.Play();
+                                if (CloseWhenFinished) Close();
+                            }));
+                        }
+                        catch (InvalidOperationException) { }
                     }
-                    else {
-                        sbBatchDownloader.Text = Language.sbBatchDownloaderFinished;
-                    }
-                    btnBatchDownloadStartStopExit.Text = Language.GenericStart;
-                });
-                System.Media.SystemSounds.Exclamation.Play();
-                InProgress = false;
-                Log.Write("Batch download finished running.");
+                }
             }) {
                 Name = $"Batch download {BatchTime}"
             };

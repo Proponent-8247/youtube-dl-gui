@@ -9,6 +9,8 @@ public partial class frmConverter : LocalizedProcessingForm {
     private Thread? ConverterThread;    // The thread of the process for youtube-dl.
     private Process? ConverterProcess;  // The process of youtube-dl which we'll redirect.
     private volatile bool CancellationRequested;
+    internal Func<bool>? BatchCancellationRequested { get; set; }
+    private bool CancellationPending => CancellationRequested || BatchCancellationRequested?.Invoke() == true;
     private bool AbortBatch;            // Determines if the rest of the batch downloads should be cancelled.
 
     public frmConverter(ConvertInfo Info) {
@@ -161,6 +163,12 @@ public partial class frmConverter : LocalizedProcessingForm {
 
     private void BeginConversion() {
         if (WorkerClosePending || ConverterThread?.IsAlive == true) return;
+        if (BatchCancellationRequested?.Invoke() == true) {
+            AbortBatch = true;
+            RequestCancellation();
+            Close();
+            return;
+        }
         CancellationRequested = false;
         ConverterProcess?.Dispose();
         ConverterProcess = null;
@@ -290,7 +298,7 @@ public partial class frmConverter : LocalizedProcessingForm {
         Log.Write("Beginning conversion thread.");
         ConverterThread = new Thread(() => {
             try {
-                if (CancellationRequested) return;
+                if (CancellationPending) return;
                 using ConversionOutput? Transaction = StagePath is null ? null :
                     new ConversionOutput(InputPath!, OutputPath!, StagePath);
                 ConverterProcess = new Process() {
@@ -326,7 +334,7 @@ public partial class frmConverter : LocalizedProcessingForm {
                         }
                     }
                 };
-                if (!CancellationRequested && CurrentConversion.Status != ConversionStatus.Aborted) {
+                if (!CancellationPending && CurrentConversion.Status != ConversionStatus.Aborted) {
                     ConverterProcess.Start();
 
                     ArgumentsBuffer.Clear();
@@ -337,14 +345,14 @@ public partial class frmConverter : LocalizedProcessingForm {
                     Output.Start();
                     while (!ConverterProcess.WaitForExit(100)) {
                         Output.ThrowIfFaulted();
-                        if (CancellationRequested) {
+                        if (CancellationPending) {
                             Ownership.Dispose();
                             break;
                         }
                     }
                     Output.Drain(5000);
 
-                    if (CancellationRequested) {
+                    if (CancellationPending) {
                         CurrentConversion.Status = ConversionStatus.Aborted;
                     }
                     else if (ConverterProcess.ExitCode == 0) {
@@ -370,7 +378,7 @@ public partial class frmConverter : LocalizedProcessingForm {
             }
             catch (Exception ex) {
                 Log.ReportException(ex);
-                CurrentConversion.Status = CancellationRequested ? ConversionStatus.Aborted : ConversionStatus.ProgramError;
+                CurrentConversion.Status = CancellationPending ? ConversionStatus.Aborted : ConversionStatus.ProgramError;
             }
             finally {
                 Thread CompletedWorker = Thread.CurrentThread;
@@ -393,6 +401,10 @@ public partial class frmConverter : LocalizedProcessingForm {
     }
 
     private void ConversionFinished() {
+        if (BatchCancellationRequested?.Invoke() == true) {
+            AbortBatch = true;
+            if (CurrentConversion.Status != ConversionStatus.Finished) CurrentConversion.Status = ConversionStatus.Aborted;
+        }
         if (CancellationRequested) CurrentConversion.Status = ConversionStatus.Aborted;
         tmrTitleActivity.Stop();
         this.Text = this.Text.Trim('.');

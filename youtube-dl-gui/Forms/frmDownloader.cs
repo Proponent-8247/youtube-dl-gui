@@ -9,6 +9,8 @@ internal partial class frmDownloader : LocalizedProcessingForm {
     private Thread? DownloadThread;     // The thread of the process for youtube-dl.
     private Process? DownloadProcess;   // The process of youtube-dl which we'll redirect.
     private volatile bool CancellationRequested;
+    internal Func<bool>? BatchCancellationRequested { get; set; }
+    private bool CancellationPending => CancellationRequested || BatchCancellationRequested?.Invoke() == true;
     private bool AbortBatch;            // Determines if the rest of the batch downloads should be cancelled.
 
     private readonly bool AllowProcessJob;
@@ -151,6 +153,12 @@ internal partial class frmDownloader : LocalizedProcessingForm {
 
     private void BeginDownload() {
         if (WorkerClosePending || DownloadThread?.IsAlive == true) return;
+        if (BatchCancellationRequested?.Invoke() == true) {
+            AbortBatch = true;
+            RequestCancellation();
+            Close();
+            return;
+        }
         CancellationRequested = false;
         Log.Write($"Beginning download for {Log.RedactDiagnosticValue(CurrentDownload.DownloadURL)}.");
         DownloadProcess?.Dispose();
@@ -312,7 +320,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                     }
                 };
 
-                if (CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted) {
+                if (CancellationPending || CurrentDownload.Status == DownloadStatus.Aborted) {
                     return;
                 }
 
@@ -321,8 +329,8 @@ internal partial class frmDownloader : LocalizedProcessingForm {
                     pbStatus.ShowInTaskbar = true;
                 });
 
-                using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () => CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose);
-                if (CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose) {
+                using DownloadHistoryProviderLaunch DownloadLaunch = new(HistoryExecution, () => CancellationPending || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose);
+                if (CancellationPending || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose) {
                     return;
                 }
                 try {
@@ -336,7 +344,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
 
                 while (!DownloadProcess.HasExited) {
                     Output.ThrowIfFaulted();
-                    if (CancellationRequested || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose) {
+                    if (CancellationPending || CurrentDownload.Status == DownloadStatus.Aborted || CurrentDownload.Status == DownloadStatus.AbortForClose) {
                         if (!DownloadProcess.HasExited) {
                             Ownership.Dispose();
                         }
@@ -418,7 +426,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
 
                 Output.Drain(5000);
 
-                    CurrentDownload.Status = CancellationRequested ? DownloadStatus.Aborted : DownloadProcess.ExitCode switch {
+                    CurrentDownload.Status = CancellationPending ? DownloadStatus.Aborted : DownloadProcess.ExitCode switch {
                         0 => DownloadStatus.Finished,
                         _ => CurrentDownload.Status == DownloadStatus.Aborted ? DownloadStatus.Aborted : DownloadStatus.YtdlError
                     };
@@ -451,7 +459,7 @@ internal partial class frmDownloader : LocalizedProcessingForm {
             }
             catch (Exception ex) {
                 Log.ReportException(ex);
-                CurrentDownload.Status = CancellationRequested ? DownloadStatus.Aborted : DownloadStatus.ProgramError;
+                CurrentDownload.Status = CancellationPending ? DownloadStatus.Aborted : DownloadStatus.ProgramError;
             }
             finally {
                 CurrentDownload.DisposeAuthenticationConfig();
@@ -481,6 +489,10 @@ internal partial class frmDownloader : LocalizedProcessingForm {
         #endregion
     }
     private void DownloadFinished() {
+        if (BatchCancellationRequested?.Invoke() == true) {
+            AbortBatch = true;
+            if (CurrentDownload.Status != DownloadStatus.Finished) CurrentDownload.Status = DownloadStatus.Aborted;
+        }
         if (CancellationRequested) CurrentDownload.Status = DownloadStatus.Aborted;
         tmrTitleActivity.Stop();
         this.Text = this.Text.Trim('.');

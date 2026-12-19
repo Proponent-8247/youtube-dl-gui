@@ -180,6 +180,25 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static void BatchCancellationBeforeChildStarts() {
+        foreach (string kind in new[] { "Downloader", "Converter" }) {
+            using (Form batch = (Form)New("youtube_dl_gui.frmBatch" + kind)) {
+                Call(batch.GetType(), batch, "RequestBatchStop");
+                Equal(true, Field(batch, kind == "Downloader" ? "AbortDownload" : "AbortConversions"));
+            }
+            object info = kind == "Downloader" ? Download("https://example.invalid/batch") : New("youtube_dl_gui.ConvertInfo", "--simulate");
+            Set(info.GetType(), info, kind == "Downloader" ? "BatchDownload" : "BatchConversion", true);
+            using (Form child = (Form)New("youtube_dl_gui.frm" + kind, info)) {
+                Set(child.GetType(), child, "BatchCancellationRequested", (Func<bool>)(() => true));
+                // Calling the actual start entry with a cancelled batch must never start a worker.
+                Call(child.GetType(), child, kind == "Downloader" ? "BeginDownload" : "BeginConversion");
+                Equal("Aborted", Get(info, "Status").ToString());
+                Require(Field(child, kind == "Downloader" ? "DownloadThread" : "ConverterThread") == null,
+                    "A child was started after the batch was cancelled");
+            }
+        }
+    }
+
     static partial void RunConversionOptionTests();
     static partial void RunConverterTests() {
         Test("O043.LinkLabelPreservesConfiguredColorsAcrossHover", () => {
@@ -254,6 +273,7 @@ internal static partial class AuditRegression {
                 for (int repeat = 0; repeat < 3; repeat++) CloseLiveTransfer(captured, true);
             });
         }
+        Test("BATCH.StopBeforeChildHandleExistsPreventsWorker", BatchCancellationBeforeChildStarts);
         RunConversionOptionTests();
     }
 }

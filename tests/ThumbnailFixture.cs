@@ -47,6 +47,28 @@ internal static class ThumbnailFixture {
             return 0;
         }
         string pid = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
+        string gifMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_GIF_MODE");
+        if (!string.IsNullOrEmpty(gifMode)) {
+            if (Array.IndexOf(args, "-version") >= 0) {
+                if (gifMode == "probe-hold") {
+                    WriteFixtureIdentity(pid);
+                    Thread.Sleep(Timeout.Infinite);
+                }
+                Console.Write("ImageMagick fixture");
+                return 0;
+            }
+            if (Array.IndexOf(args, "-vf") >= 0) {
+                File.WriteAllText("outframes001.png", "frame fixture");
+                if (gifMode == "late-output")
+                    File.WriteAllText(Environment.GetEnvironmentVariable("YTDL_AUDIT_GIF_OUTPUT"), "late sentinel");
+                return 0;
+            }
+            if (Array.IndexOf(args, "-delay") >= 0) {
+                File.WriteAllText(args[args.Length - 1], "GIF fixture");
+                return gifMode == "fail" ? 9 : 0;
+            }
+            return 10;
+        }
         if (Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE") == "conversion-launch-probe") {
             if (string.IsNullOrEmpty(pid)) return 2;
             string temporary = pid + ".tmp";

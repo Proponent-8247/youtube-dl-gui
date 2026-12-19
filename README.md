@@ -55,6 +55,10 @@ Native Download History archives must contain at most 250,000 physical records a
 
 For ordinary downloads, custom options are added to the generated command, not given unconditional precedence over the application's protected settings.
 
+## Error reporting
+
+The main application writes only the latest eligible exception to `error.log` when error-file logging is enabled. Older timestamped `ex_*.log` files are not automatically deleted. Detailed-error dialogs can be disabled without changing the diagnostic content of eligible file logs. Suppression applies to nonfatal, nonretriable errors, including thread exceptions; retryable and terminating errors remain visible and are eligible for file logging. The standalone updater retains its separate logging contract.
+
 # Compatible sites
 Each fork may have differences in compatible sites. It's recommended to do your own research. Or just try it, and see if it works. The worst that can happen is you blow up.
 

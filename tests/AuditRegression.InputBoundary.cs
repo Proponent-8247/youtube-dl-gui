@@ -16,9 +16,18 @@ internal static partial class AuditRegression {
         object result = RunOwned(new ProcessStartInfo(fixture, "--log-probe " + Escape(assembly)) { WorkingDirectory = scratch }, CancellationToken.None, 10000, 65536);
         Equal(0, Get(result, "ExitCode"));
         Require(((string)Get(result, "StandardOutput")).EndsWith("written", StringComparison.Ordinal), "Log writer did not return after writing");
-        string[] logs = Directory.GetFiles(scratch, "ex_*.log");
+        string[] logs = Directory.GetFiles(scratch, "*.log");
         Equal(1, logs.Length);
-        Require(File.ReadAllText(logs[0]).Contains("audit-log-fixture"), "Exception log content was not preserved");
+        string content = File.ReadAllText(logs[0]);
+        if (updater) {
+            Require(content.Contains("audit-log-fixture"), "Updater exception log content was not preserved");
+        }
+        else {
+            Equal("error.log", Path.GetFileName(logs[0]));
+            Require(content.Contains("audit-log-latest") && !content.Contains("audit-log-fixture"),
+                "Latest-only log replacement or disabled-write contract failed");
+        }
+        Equal(0, Directory.GetFiles(scratch, "*.error.tmp").Length);
     }
     private static object LanguageContent(Type type, string name) {
         object value = Activator.CreateInstance(type);
@@ -27,7 +36,42 @@ internal static partial class AuditRegression {
         Set(type, value, "size", 123L);
         return value;
     }
+    private static void ExceptionDialogAndSuppressionPolicy() {
+        Type errors = T("youtube_dl_gui.Errors");
+        Type log = T("murrty.logging.Log");
+        object oldDetailed = errors.GetProperty("detailedErrors", All).GetValue(null, null);
+        object oldSuppress = errors.GetProperty("suppressErrors", All).GetValue(null, null);
+        try {
+            object info = New("murrty.logging.ExceptionInfo", new InvalidOperationException("private sentinel"));
+            Set(info.GetType(), info, "SkipDwmComposition", true);
+            foreach (string exceptionType in new[] { "Caught", "ThreadException", "Unhandled" }) {
+                Set(info.GetType(), info, "ExceptionType", Enum.Parse(info.GetType().GetProperty("ExceptionType", All).PropertyType, exceptionType));
+                Set(info.GetType(), info, "AllowRetry", false);
+                Set(errors, null, "suppressErrors", true);
+                Equal(exceptionType != "Unhandled", Call(log, null, "ShouldSuppressException", info));
+                Set(info.GetType(), info, "AllowRetry", true);
+                Equal(false, Call(log, null, "ShouldSuppressException", info));
+                Set(errors, null, "suppressErrors", false);
+                Equal(false, Call(log, null, "ShouldSuppressException", info));
+                foreach (bool detailed in new[] { false, true }) {
+                    Set(errors, null, "detailedErrors", detailed);
+                    using (Form dialog = (Form)New("murrty.logging.frmException", info)) {
+                        Call(dialog.GetType(), dialog, "frmException_Load", dialog, EventArgs.Empty);
+                        string details = ((Control)Field(dialog, "rtbExceptionDetails")).Text;
+                        Equal(detailed, details.Contains("private sentinel"));
+                        Equal(detailed, details.Contains("Stacktrace:"));
+                        Equal(detailed, details.Contains("OS  INFO"));
+                    }
+                }
+            }
+        }
+        finally {
+            Set(errors, null, "detailedErrors", oldDetailed);
+            Set(errors, null, "suppressErrors", oldSuppress);
+        }
+    }
     private static void RunInputBoundaryTests() {
+        Test("PAR_01_008_PAR_06_007.ExceptionDialogAndSuppressionPolicy", ExceptionDialogAndSuppressionPolicy);
         Test("N014.ApplicationLogWriteReturnsAfterSuccess", () => VerifySingleLogWrite(false));
         Test("N014.UpdaterLogWriteReturnsAfterSuccess", () => VerifySingleLogWrite(true));
         Test("N013.LongClipboardTextCompletesWithinDeadline", () => {

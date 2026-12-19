@@ -19,6 +19,8 @@ internal static class Log {
     /// </summary>
     private static volatile frmLog? LogForm;
     private static readonly object SessionHistorySync = new();
+    private static readonly object ErrorFileSync = new();
+    private static int ReportingGlobalException;
     private static readonly string SessionHistoryFilePath = Path.Combine(
         Path.GetTempPath(), $"youtube-dl-gui-session-{Process.GetCurrentProcess().Id}-{DateTime.UtcNow:yyyyMMddHHmmss}-{Guid.NewGuid():N}.log");
 
@@ -87,9 +89,7 @@ internal static class Log {
                     ExceptionType = exception.IsTerminating ? ExceptionType.Unhandled : ExceptionType.Caught,
                     AllowRetry = false
                 };
-                AddExceptionToLog(NewException);
-                using frmException ExceptionDisplay = new(NewException);
-                ExceptionDisplay.ShowDialog();
+                ReportGlobalException(NewException);
             };
 
             Write("Creating unhandled thread exception event.");
@@ -99,9 +99,7 @@ internal static class Log {
                     ExceptionType = ExceptionType.ThreadException,
                     AllowRetry = false
                 };
-                AddExceptionToLog(NewException);
-                using frmException ExceptionDisplay = new(NewException);
-                ExceptionDisplay.ShowDialog();
+                ReportGlobalException(NewException);
             };
         }
         catch (Exception ex) {
@@ -541,6 +539,29 @@ internal static class Log {
     /// <param name="ReceivedException">The <see cref="ExceptionInfo"/> instance.</param>
     /// <param name="CanWriteToFile">Whether to write the exception to a file.</param>
     /// <returns>The <see cref="DialogResult"/> of the displayed exception form.</returns>
+    private static bool ShouldSuppressException(ExceptionInfo exception) =>
+        Errors.suppressErrors && !exception.AllowRetry && exception.ExceptionType != ExceptionType.Unhandled;
+
+    private static void ReportGlobalException(ExceptionInfo exception) {
+        // Never recursively display errors from the global reporter itself.
+        if (Interlocked.Exchange(ref ReportingGlobalException, 1) != 0) return;
+        try {
+            DisplayException(exception, AllowWritingToFile);
+        }
+        catch (Exception reporterFailure) {
+            try { Console.Error.WriteLine("Global exception reporting failed: " + reporterFailure.GetType().Name); }
+            catch { }
+            if (exception.ExceptionType == ExceptionType.Unhandled) {
+                try { WinMsg.Show("An unrecoverable application error occurred. The application must exit.",
+                    Language.ApplicationName, MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                catch { }
+            }
+        }
+        finally {
+            Interlocked.Exchange(ref ReportingGlobalException, 0);
+        }
+    }
+
     private static DialogResult DisplayException(ExceptionInfo ReceivedException, bool CanWriteToFile) {
         // Write it to the log, excluding the date.
         WriteNoDate($"[{ReceivedException.ExceptionTime:yyyy/MM/dd HH:mm:ss.fff}] An {ReceivedException.Exception.GetType().Name} occurred.");
@@ -548,20 +569,17 @@ internal static class Log {
         // Adds the exception to the log form.
         AddExceptionToLog(ReceivedException);
 
-        // If suppress errors is enabled, return the none result.
-        if (!ReceivedException.AllowRetry && Errors.suppressErrors)
+        // Suppression retains its documented override of ordinary error-file
+        // logging. Fatal errors and retriable operations must remain visible.
+        if (ShouldSuppressException(ReceivedException))
             return DialogResult.None;
 
-        // Creates the exception form and displays the dialog.
-        using frmException NewException = new(ReceivedException);
-        DialogResult ExceptionResult = NewException.ShowDialog(Form.ActiveForm);
-
-        // Writes the exception to a file, if enabled.
+        // Persist before showing the dialog, including a terminating error.
         if (CanWriteToFile)
             WriteToFile(ReceivedException);
 
-        // Returns the dialog result.
-        return ExceptionResult;
+        using frmException NewException = new(ReceivedException);
+        return NewException.ShowDialog(Form.ActiveForm);
     }
 
     /// <summary>
@@ -582,11 +600,37 @@ internal static class Log {
             bool RetrySaving = true;
             do {
                 try {
-                    System.IO.File.WriteAllText(
-                        System.IO.Path.Combine(Environment.CurrentDirectory, $"ex_{ReceivedException.ExceptionTime:yyyy-MM-dd_HH-mm-ss.fff}.log"), ReceivedException.Exception.ToString());
+                    lock (ErrorFileSync) {
+                        string destination = Path.Combine(Environment.CurrentDirectory, "error.log");
+                        string stage = Path.Combine(Environment.CurrentDirectory, Guid.NewGuid().ToString("N") + ".error.tmp");
+                        bool own = false;
+                        try {
+                            using (FileStream file = new(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                                own = true;
+                                using (StreamWriter writer = new(file, new System.Text.UTF8Encoding(false), 4096, true)) {
+                                    writer.Write(ReceivedException.Exception.ToString());
+                                    writer.Flush();
+                                }
+                                file.Flush(true);
+                            }
+                            if (File.Exists(destination)) File.Replace(stage, destination, null);
+                            else File.Move(stage, destination);
+                            own = false;
+                        }
+                        finally {
+                            if (own) File.Delete(stage);
+                        }
+                    }
                     return;
                 }
                 catch (Exception SaveException) {
+                    if (Volatile.Read(ref ReportingGlobalException) != 0) {
+                        // A failed crash-log write must not produce another
+                        // recursive/retriable exception dialog.
+                        try { Console.Error.WriteLine("Could not save error.log: " + SaveException.Message); }
+                        catch { }
+                        return;
+                    }
                     if (DisplayException(new(SaveException) { AllowRetry = true }, false) != DialogResult.Retry) {
                         RetrySaving = false;
                     }

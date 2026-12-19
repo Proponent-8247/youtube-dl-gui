@@ -183,6 +183,19 @@ internal partial class frmException : Form {
     /// <param name="sender"></param>
     /// <param name="e"></param>
     private void frmException_Load(object sender, EventArgs e) {
+        if (!Errors.detailedErrors) {
+            // No exception message, stack, OS data or arbitrary extra payload
+            // is exposed in the compact dialog. Logging policy is independent.
+            rtbExceptionDetails.Text = ReportedException.ExceptionType switch {
+                ExceptionType.Unhandled => "An unrecoverable application error occurred. The application must exit.",
+                ExceptionType.ThreadException => "An unexpected application error occurred. The application may resume.",
+                _ => "An application operation failed.",
+            };
+            rtbExtraData.Clear();
+            lbVersion.Text = "v" + Program.CurrentVersion.ToString();
+            return;
+        }
+
         // A custom description was set, so we aren't going to write anything except for
         // what was written in the custom descrption.
         if (ReportedException.CustomDescription is not null) {

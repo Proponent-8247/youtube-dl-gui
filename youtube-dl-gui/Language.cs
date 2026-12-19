@@ -1174,7 +1174,7 @@ public static class Language {
         public const string chkSettingsErrorsSaveErrorsAsErrorLog = "Save errors as ./error.log";
         public const string chkSettingsErrorsSaveErrorsAsErrorLogHint = "Saves the latest error as error.log in the exeucting directory of youtube-dl-gui";
         public const string chkSettingsErrorsSuppressErrors = "Suppress errors";
-        public const string chkSettingsErrorsSuppressErrorsHint = "This will silence any errors and will not save any error.log files.\nRetriable errors are exempt from this option.\n\nThis basically overrides all error settings. Use at your own risk.";
+        public const string chkSettingsErrorsSuppressErrorsHint = "Suppresses nonfatal, nonretriable error dialogs and their error.log writes.\nRetriable and terminating errors are exempt.";
         #endregion
         #endregion
 

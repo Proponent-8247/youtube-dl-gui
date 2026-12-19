@@ -36,7 +36,14 @@ internal static class ThumbnailFixture {
             infoType.GetProperty("ExceptionTime").SetValue(info, new DateTime(2026, 1, 2, 3, 4, 5), null);
             var log = app.GetType("murrty.logging.Log", true);
             log.GetProperty("AllowWritingToFile").SetValue(null, true, null);
-            log.GetMethod("WriteToFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new[] { info });
+            var write = log.GetMethod("WriteToFile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            write.Invoke(null, new[] { info });
+            if (app.GetName().Name.Equals("youtube-dl-gui", StringComparison.OrdinalIgnoreCase)) {
+                var latest = infoType.GetConstructor(new[] { typeof(Exception) }).Invoke(new object[] { new InvalidOperationException("audit-log-latest") });
+                write.Invoke(null, new[] { latest });
+                log.GetProperty("AllowWritingToFile").SetValue(null, false, null);
+                write.Invoke(null, new[] { info });
+            }
             Console.Write("written");
             return 0;
         }

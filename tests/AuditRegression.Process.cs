@@ -180,7 +180,7 @@ internal static partial class AuditRegression {
             Set(verification, null, "YoutubeDlPath", Self);
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", file);
             foreach (string entrypoint in new[] { "GenerateData", "GeneratePlaylist" }) {
-                foreach (string mode in new[] { "metadata-truncated", "metadata-plain", "metadata-trailing", "metadata-valid", "metadata-empty" }) {
+                foreach (string mode in new[] { "metadata-truncated", "metadata-plain", "metadata-trailing", "metadata-valid", "metadata-empty", "metadata-failed", "metadata-null-entry", "metadata-null-format" }) {
                     File.Delete(file);
                     Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", mode);
                     object[] args = { url, null, CancellationToken.None, null };
@@ -209,6 +209,61 @@ internal static partial class AuditRegression {
             KillFixture(file);
             File.Delete(file);
             Set(verification, null, "YoutubeDlPath", oldPath);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", oldMode);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", oldPid);
+        }
+    }
+
+    private static void MetadataProxyAndFfprobeRespectBoundaries() {
+        Type verification = T("youtube_dl_gui.Verification"), downloads = T("youtube_dl_gui.Downloads");
+        Type provider = T("youtube_dl_gui.YoutubeDlData"), probe = T("youtube_dl_gui.FfprobeData");
+        object oldProvider = verification.GetProperty("YoutubeDlPath", All).GetValue(null, null);
+        object oldProbe = verification.GetProperty("FFprobePath", All).GetValue(null, null);
+        FieldInfo[] fields = Array.ConvertAll(new[] { "fUseProxy", "fProxyType", "fProxyIP", "fProxyPort" },
+            name => downloads.GetField(name, All));
+        object[] prior = Array.ConvertAll(fields, field => field.GetValue(null));
+        string oldMode = Environment.GetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE");
+        string oldPid = Environment.GetEnvironmentVariable("YTDL_AUDIT_PID_FILE");
+        string marker = Path.Combine(Environment.CurrentDirectory, "metadata-boundary-" + Guid.NewGuid().ToString("N"));
+        string media = marker + ".media";
+        try {
+            Set(verification, null, "YoutubeDlPath", Self);
+            Set(verification, null, "FFprobePath", Self);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", marker);
+            Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", "metadata-proxy");
+            fields[0].SetValue(null, true);
+            fields[1].SetValue(null, 1);
+            fields[2].SetValue(null, "127.0.0.1 --");
+            fields[3].SetValue(null, "8080");
+            foreach (string entrypoint in new[] { "GenerateData", "GeneratePlaylist" }) {
+                Equal(null, Call(provider, null, entrypoint, "https://example.invalid/video", null, CancellationToken.None, null));
+                Require(!File.Exists(marker), "Invalid metadata proxy launched provider");
+            }
+            fields[2].SetValue(null, "[::1]");
+            foreach (string entrypoint in new[] { "GenerateData", "GeneratePlaylist" }) {
+                Require(Call(provider, null, entrypoint, "https://example.invalid/video", null, CancellationToken.None, null) != null,
+                    "Valid IPv6 proxy failed metadata probe");
+                AssertGone(marker);
+                File.Delete(marker);
+            }
+            File.WriteAllText(media, "fixture");
+            foreach (string mode in new[] { "probe-valid", "probe-failed", "probe-null", "metadata-trailing" }) {
+                Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", mode);
+                object[] args = { media, CancellationToken.None, null };
+                object result = Call(probe, null, "GenerateData", args);
+                AssertGone(marker);
+                File.Delete(marker);
+                Equal(mode == "probe-valid", result != null);
+                Require(!string.IsNullOrEmpty((string)args[2]), "FFprobe raw diagnostic output was lost");
+            }
+        }
+        finally {
+            KillFixture(marker);
+            File.Delete(marker);
+            File.Delete(media);
+            for (int i = 0; i < fields.Length; i++) fields[i].SetValue(null, prior[i]);
+            Set(verification, null, "YoutubeDlPath", oldProvider);
+            Set(verification, null, "FFprobePath", oldProbe);
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PROVIDER_MODE", oldMode);
             Environment.SetEnvironmentVariable("YTDL_AUDIT_PID_FILE", oldPid);
         }
@@ -284,6 +339,7 @@ internal static partial class AuditRegression {
         // synchronously dispatching to the hidden global log form on the test thread.
         Call(T("murrty.logging.Log"), null, "DisableLogging");
         Test("METADATA.ProviderJsonFailureIsControlled", ProviderMetadataFailureIsControlled);
+        Test("METADATA.ProxyAndFfprobeRespectBoundaries", MetadataProxyAndFfprobeRespectBoundaries);
         Test("D007.YoutubeProbeAbortStopsRoot", () => AbortProbe(false));
         Test("D007.FfprobeAbortStopsRoot", () => AbortProbe(true));
         Test("D007.OwnedRunnerClosesStdin", () => {

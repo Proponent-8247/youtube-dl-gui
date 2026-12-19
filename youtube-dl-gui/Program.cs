@@ -339,8 +339,9 @@ internal static class Program {
             return false;
         }
 
-        Initialization.firstTime = false;
-        Downloads.downloadPath = Downloads.DefaultDownloadPath;
+        // Preserve an already selected directory on a resumed first run.
+        if (string.IsNullOrWhiteSpace(Downloads.downloadPath))
+            Downloads.downloadPath = Downloads.DefaultDownloadPath;
 
         if (Log.MessageBox(Language.dlgFirstTimeDownloadFolder, MessageBoxButtons.YesNo) == DialogResult.Yes) {
             using BetterFolderBrowserNS.BetterFolderBrowser fbd = new() {
@@ -356,14 +357,17 @@ internal static class Program {
         if (!Verification.YoutubeDlAvailable && Log.MessageBox(Language.dlgFirstTimeDownloadYoutubeDl, MessageBoxButtons.YesNo) == DialogResult.Yes) {
             // Explicit first-run consent remains create-only for a new static target.
             // Keep the provider lease across metadata and installation.
-            await Updater.RunProviderUpdateAsync(false, false, null, true);
+            var outcome = await Updater.RunProviderUpdateAsync(false, false, null, true);
+            if (outcome is not (Updater.ProviderUpdateOutcome.Installed or Updater.ProviderUpdateOutcome.Current))
+                return false;
         }
 
         if (!Verification.FfmpegAvailable && Log.MessageBox(Language.dlgFirstTimeDownloadFfmpeg, MessageBoxButtons.YesNo) == DialogResult.Yes) {
-            await Updater.InstallFirstTimeFfmpeg(null);
+            if (!await Updater.InstallFirstTimeFfmpeg(null)) return false;
         }
 
         Log.Write("First time setup has concluded.");
+        Initialization.firstTime = false;
         return true;
     }
 

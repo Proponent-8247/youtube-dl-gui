@@ -69,9 +69,11 @@ internal sealed class YoutubeDlData {
             Arguments.Add("--force-ipv6");
         }
 
-        if (Downloads.UseProxy && Downloads.ProxyType > -1 && Downloads.ProxyType < DownloadHelper.ProxyProtocols.Length && !Downloads.ProxyIP.IsNullEmptyWhitespace() && !Downloads.ProxyPort.IsNullEmptyWhitespace()) {
-            Arguments.Add($"--proxy {DownloadHelper.ProxyProtocols[Downloads.ProxyType]}{Downloads.ProxyIP}:{Downloads.ProxyPort}/");
+        if (!DownloadHelper.TryBuildProxyArgument(out string proxyArgument, out string proxyError)) {
+            Log.Write(proxyError);
+            return null;
         }
+        if (proxyArgument.Length != 0) Arguments.Add(proxyArgument);
 
         using ProviderAuthenticationConfig? AuthenticationConfig = Auth is null ? null : ProviderAuthenticationConfig.Create(Auth);
         if (AuthenticationConfig is not null) Arguments.Add("--config-location " + ArgumentList.EscapeArgument(AuthenticationConfig.FilePath));
@@ -92,6 +94,12 @@ internal sealed class YoutubeDlData {
             Log.Write(Result.StandardError);
         }
         RetrievedData = Result.StandardOutput.Length > 0 ? Result.StandardOutput : null;
+        Cancellation.ThrowIfCancellationRequested();
+        // Failed metadata probes cannot authorize a download or populate selection state.
+        if (Result.ExitCode != 0) {
+            Log.Write($"Provider metadata probe exited with code {Result.ExitCode}.");
+            return null;
+        }
 
         if (!RetrievedData.IsNullEmptyWhitespace()) {
             Log.Write($"Finished downloading info for \"{Log.RedactDiagnosticValue(URL)}\", deserializing the data.");
@@ -111,6 +119,20 @@ internal sealed class YoutubeDlData {
                     throw new SerializationException("Unexpected trailing provider metadata.");
                 Cancellation.ThrowIfCancellationRequested();
                 if (Data is null) return null;
+                // Validate nested playlist entries before exposing them to UI callers.
+                Stack<YoutubeDlData> pending = new();
+                pending.Push(Data);
+                while (pending.Count != 0) {
+                    Cancellation.ThrowIfCancellationRequested();
+                    YoutubeDlData entry = pending.Pop();
+                    if (entry.AvailableFormats?.Any(format => format is null) == true)
+                        throw new SerializationException("Null provider format.");
+                    if (entry.PlaylistVideos is not null)
+                        foreach (YoutubeDlData video in entry.PlaylistVideos) {
+                            if (video is null) throw new SerializationException("Null playlist entry.");
+                            pending.Push(video);
+                        }
+                }
                 Data.URL = URL;
                 return Data;
             }

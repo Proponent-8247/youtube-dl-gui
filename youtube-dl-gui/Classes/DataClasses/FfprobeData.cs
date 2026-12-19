@@ -40,17 +40,32 @@ public sealed class FfprobeData {
             return null;
         }
         RetrievedData = Result.StandardOutput;
-        FfprobeData? Data = null;
+        Cancellation.ThrowIfCancellationRequested();
+        if (Result.ExitCode != 0) {
+            Log.Write($"FFprobe metadata probe exited with code {Result.ExitCode}.");
+            return null;
+        }
 
         try {
-            Data = RetrievedData.JsonDeserialize<FfprobeData>();
+            using var reader = System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(
+                Encoding.UTF8.GetBytes(RetrievedData), System.Xml.XmlDictionaryReaderQuotas.Max);
+            var serializer = new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(FfprobeData),
+                new System.Runtime.Serialization.Json.DataContractJsonSerializerSettings {
+                    UseSimpleDictionaryFormat = true,
+                    SerializeReadOnlyTypes = false
+                });
+            FfprobeData? data = (FfprobeData?)serializer.ReadObject(reader);
+            if (reader.MoveToContent() != System.Xml.XmlNodeType.None ||
+                data?.MediaStreams?.Any(stream => stream is null) == true)
+                throw new SerializationException("Invalid FFprobe metadata structure.");
+            Cancellation.ThrowIfCancellationRequested();
+            return data;
         }
-        catch (Exception ex) {
-            Log.ReportException(ex, RetrievedData);
-            Data = null;
+        catch (Exception ex) when (ex is SerializationException or System.Xml.XmlException) {
+            Cancellation.ThrowIfCancellationRequested();
+            Log.Write("FFprobe returned invalid metadata JSON.");
+            return null;
         }
-
-        return Data;
     }
 
     [DataMember(Name = "streams")]

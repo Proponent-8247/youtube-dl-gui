@@ -178,9 +178,20 @@ internal static partial class AuditRegression {
             if (mode == "metadata-truncated") Console.Write("{\"title\":\"incomplete");
             else if (mode == "metadata-plain") Console.Write("provider error");
             else if (mode == "metadata-trailing") Console.Write("{\"title\":\"fixture\"}garbage");
-            else if (mode == "metadata-valid") Console.Write("{\"title\":\"fixture\"}\r\n");
+            else if (mode == "metadata-valid" || mode == "metadata-failed")
+                Console.Write("{\"title\":\"fixture\"}\r\n");
+            else if (mode == "metadata-null-entry") Console.Write("{\"entries\":[{\"entries\":[null]}]}");
+            else if (mode == "metadata-null-format") Console.Write("{\"formats\":[null]}");
+            else if (mode == "metadata-proxy") {
+                int proxy = Array.IndexOf(args, "--proxy");
+                if (proxy < 0 || proxy + 1 >= args.Length || args[proxy + 1] != "http://[::1]:8080/") return 9;
+                Console.Write("{\"title\":\"fixture\"}");
+            }
+            else if (mode == "probe-valid" || mode == "probe-failed")
+                Console.Write("{\"streams\":[{\"index\":0,\"codec_type\":\"video\"}]}");
+            else if (mode == "probe-null") Console.Write("{\"streams\":[null]}");
             else if (mode != "metadata-empty") Console.Write("{}");
-            return 0;
+            return mode == "metadata-failed" || mode == "probe-failed" ? 7 : 0;
         }
         if (args.Length > 0 && args[0] == "--echo") {
             foreach (string value in args.Skip(1)) Console.WriteLine("=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value)));

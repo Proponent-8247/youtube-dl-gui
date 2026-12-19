@@ -3,6 +3,8 @@ using System.IO;
 using System.Reflection;
 using System.Linq;
 using System.Windows.Forms;
+using System.Diagnostics;
+using System.Threading.Tasks;
 
 internal static partial class AuditRegression {
     private static string StaticString(Type type, string name) {
@@ -131,10 +133,78 @@ internal static partial class AuditRegression {
         }
     }
 
+    private static int RunLanguageSaveChild(string assemblyPath, string mode) {
+        try {
+            App = Assembly.LoadFrom(assemblyPath);
+            Type language = T("youtube_dl_gui.Language");
+            Type init = T("youtube_dl_gui.Initialization");
+            string saved = StaticString(init, "LanguageFile");
+            Equal(true, Call(language, null, "LoadLanguage", Path.Combine(Environment.CurrentDirectory, "lang", saved + ".ini")));
+            Equal(saved + " translated", StaticString(language, "CurrentLanguageLong"));
+            if (mode == "read") {
+                Equal("A", saved);
+                return 0;
+            }
+            if (mode == "read-valid") {
+                Equal("C", saved);
+                return 0;
+            }
+            string selection = mode == "missing" ? "D" : mode == "malformed" ? "B" : "C";
+            using (Form form = (Form)New("youtube_dl_gui.frmLanguage")) {
+                ComboBox languages = (ComboBox)Field(form, "cbLanguages");
+                languages.SelectedIndex = languages.FindStringExact(selection);
+                Require(languages.SelectedIndex > 0, "Fixture language missing from picker");
+                if (mode == "missing") File.Delete(Path.Combine(Environment.CurrentDirectory, "lang", "D.ini"));
+                string warning = null;
+                Call(form.GetType(), form, "SaveSelectedLanguage", (Action<string>)(message => warning = message));
+                if (mode == "valid") {
+                    Equal(DialogResult.OK, form.DialogResult);
+                    Equal("C", StaticString(init, "LanguageFile"));
+                    Equal("C translated", StaticString(language, "CurrentLanguageLong"));
+                    Equal(null, warning);
+                }
+                else {
+                    Equal(DialogResult.None, form.DialogResult);
+                    Equal("A", StaticString(init, "LanguageFile"));
+                    Equal(true, language.GetProperty("UsingInternalEnglish", All).GetValue(null, null));
+                    Require(warning != null && warning.Contains("previously saved language"), "Failed selection not reported");
+                }
+            }
+            return 0;
+        }
+        catch (Exception e) { Console.Error.WriteLine(e); return 14; }
+    }
+
+    private static void FailedLanguageSelectionDoesNotPersist() {
+        string root = Path.Combine(Environment.CurrentDirectory, "language-save-" + Guid.NewGuid().ToString("N"));
+        string lang = Path.Combine(root, "lang");
+        Directory.CreateDirectory(lang);
+        try {
+            File.WriteAllText(Path.Combine(root, "youtube-dl-gui.ini"), "[youtube-dl-gui]\r\nLanguageFile=A\r\nfirstTime=False\r\n");
+            foreach (string name in new[] { "A", "C", "D" })
+                File.WriteAllText(Path.Combine(lang, name + ".ini"), "[" + name + " translated]\r\nCurrentLanguageShort=" + name + "\r\n");
+            File.WriteAllText(Path.Combine(lang, "B.ini"), "invalid language file\r\nUnknownKey=anything\r\n");
+            foreach (string mode in new[] { "malformed", "read", "missing", "read", "valid", "read-valid" }) {
+                using (Process child = Process.Start(new ProcessStartInfo(Self,
+                    "--language-save-child " + Escape(App.Location) + " " + mode) {
+                    WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardError = true, RedirectStandardOutput = true
+                })) {
+                    Task<string> stderr = child.StandardError.ReadToEndAsync(), stdout = child.StandardOutput.ReadToEndAsync();
+                    Require(WaitForHarnessChild(child, 15000), "Language selection child hung");
+                    Require(Task.WaitAll(new Task[] { stdout, stderr }, 2000), "Language child output did not close");
+                    Require(child.ExitCode == 0, "Language selection " + mode + ": " + stderr.Result);
+                }
+            }
+        }
+        finally { try { Directory.Delete(root, true); } catch { } }
+    }
+
     private static void RunRepairWave9Tests() {
         Test("CURRENT_O035.MainLanguageCompositeFormatsAreValidated", MainLanguageRejectsInvalidCompositeFormatsPerKey);
         Test("CURRENT_O035.UpdaterLanguageCompositeFormatsAreValidated", UpdaterLanguageRejectsInvalidCompositeFormatsPerKey);
         Test("LOCALIZATION.ExecutableFiltersAndRequiredFormats", LocalizedExecutableFiltersAndRequiredFormats);
+        Test("LOCALIZATION.FailedLanguageSelectionDoesNotPersist", FailedLanguageSelectionDoesNotPersist);
         RunRepairWave10Tests();
     }
 }

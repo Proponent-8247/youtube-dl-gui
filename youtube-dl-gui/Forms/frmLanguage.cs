@@ -90,10 +90,20 @@ public partial class frmLanguage : Form {
             }
         }
     }
-    private void btnLanguageSave_Click(object sender, EventArgs e) {
-        Initialization.LanguageFile = cbLanguages.SelectedIndex > 0 ?
-            cbLanguages.GetItemText(cbLanguages.SelectedItem) : null!; // null deletes key, uses internal english
-        Language.LoadLanguage($"{Environment.CurrentDirectory}\\lang\\{Initialization.LanguageFile}.ini");
+    private void btnLanguageSave_Click(object sender, EventArgs e) =>
+        SaveSelectedLanguage(message => MessageBox.Show(this, message, "Language", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+
+    internal void SaveSelectedLanguage(Action<string> report) {
+        if (cbLanguages.SelectedIndex < 0) return;
+        string? selection = cbLanguages.SelectedIndex > 0 ? cbLanguages.GetItemText(cbLanguages.SelectedItem) : null;
+        string? file = selection is null ? null : Path.Combine(Environment.CurrentDirectory, "lang", selection + ".ini");
+        if (!Language.LoadLanguage(file!)) {
+            report("The selected language could not be loaded. Internal English is active; the previously saved language has not been changed.");
+            LoadLanguage();
+            return;
+        }
+        // Persist only a language that actually loaded successfully.
+        Initialization.LanguageFile = selection!; // null deletes key, uses internal English
         this.DialogResult = DialogResult.OK;
     }
     private void btnLanguageCancel_Click(object sender, EventArgs e) {

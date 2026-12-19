@@ -214,7 +214,8 @@ internal static class Program {
             }
         }
         else {
-            Language.LoadLanguage($"{Environment.CurrentDirectory}\\lang\\{Initialization.LanguageFile}.ini");
+            Language.LoadLanguage(string.IsNullOrWhiteSpace(Initialization.LanguageFile) ? null :
+                Path.Combine(Environment.CurrentDirectory, "lang", Initialization.LanguageFile + ".ini"));
         }
 
         BatchStatusImages = new() {

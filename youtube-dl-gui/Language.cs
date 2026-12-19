@@ -2437,17 +2437,22 @@ public static class Language {
         try {
             ResetControlNames(); // Load the control IDs for any untranslated & undocumented strings
 
-            if (LanguageFile.IsNullEmptyWhitespace() || !System.IO.File.Exists(LanguageFile)) {
+            if (LanguageFile.IsNullEmptyWhitespace()) {
                 LoadInternalEnglish();
-                LoadedFile = null;
-                UsingInternalEnglish = true;
                 LocalizationChanged();
                 return true;
             }
             else {
                 LoadInternalEnglish(); // Use English for strings missing from the external language file.
-                if (!LanguageFile.EndsWith(".ini")) { LanguageFile += ".ini"; }
+                if (!LanguageFile.EndsWith(".ini", StringComparison.OrdinalIgnoreCase)) { LanguageFile += ".ini"; }
+                if (!System.IO.File.Exists(LanguageFile)) {
+                    Log.Write("Selected external language file is unavailable: " + LanguageFile);
+                    LocalizationChanged();
+                    return false;
+                }
                 Log.Write($"Loading external language file \"{System.IO.Path.GetFileName(LanguageFile)}\".");
+                bool hasHeader = false;
+                bool hasKnownKey = false;
 
                 using System.IO.StreamReader ReadLanguageFile = new(LanguageFile);
                 string ReadLine;    // The line of the file
@@ -2465,6 +2470,7 @@ public static class Language {
                         }
                         else {
                             CurrentLanguageLong = ReadHeader;
+                            hasHeader |= !string.IsNullOrWhiteSpace(ReadHeader);
                         }
 
                         continue;
@@ -2472,6 +2478,11 @@ public static class Language {
 
                     if (ReadLine.Contains("=")) {
                         GetControlInfo(ReadLine, out string ReadControl, out string ReadValue);
+                        if (!hasKnownKey && !string.IsNullOrWhiteSpace(ReadValue)) {
+                            var property = typeof(Language).GetProperty(ReadControl,
+                                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                            hasKnownKey = property?.PropertyType == typeof(string) && property.Name != nameof(LoadedFile);
+                        }
 
                         switch (ReadControl) {
                             #region Language File
@@ -3972,6 +3983,12 @@ public static class Language {
                             #endregion
                         }
                     }
+                }
+                if (!hasHeader || !hasKnownKey) {
+                    Log.Write("External language file has no usable header or recognized language strings: " + LanguageFile);
+                    LoadInternalEnglish();
+                    LocalizationChanged();
+                    return false;
                 }
                 LoadedFile = LanguageFile;
                 UsingInternalEnglish = false;

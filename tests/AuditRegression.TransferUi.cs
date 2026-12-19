@@ -108,6 +108,76 @@ internal static partial class AuditRegression {
                 });
         }
     }
+    private static void ShowProcessingFormOnOwnerThread() {
+        Type program = T("youtube_dl_gui.Program");
+        Type handlerType = T("youtube_dl_gui.MessageHandler");
+        object oldMain = program.GetProperty("MainForm", All).GetValue(null, null);
+        object oldHandler = program.GetProperty("QueueHandler", All).GetValue(null, null);
+        bool oldChecks = Control.CheckForIllegalCrossThreadCalls;
+        Form processing = null;
+        Exception workerFailure = null;
+        int ownerThread = 0, shownThread = 0;
+        using (var ready = new ManualResetEvent(false))
+        using (var visible = new ManualResetEvent(false))
+        using (Form handler = (Form)New("youtube_dl_gui.MessageHandler")) {
+            Set(program, null, "MainForm", null);
+            Set(program, null, "QueueHandler", handler);
+            Control.CheckForIllegalCrossThreadCalls = true;
+            Thread worker = new Thread(() => {
+                try {
+                    ownerThread = Thread.CurrentThread.ManagedThreadId;
+                    using (Form form = new Form()) {
+                        processing = form;
+                        form.VisibleChanged += (sender, args) => {
+                            if (form.Visible) {
+                                shownThread = Thread.CurrentThread.ManagedThreadId;
+                                visible.Set();
+                            }
+                        };
+                        form.Shown += (sender, args) => {
+                            visible.Reset();
+                            form.Hide();
+                            Call(program, null, "AddProcessingForm", form);
+                            ready.Set();
+                        };
+                        try { Application.Run(form); }
+                        finally { Call(program, null, "RemoveProcessingForm", form); }
+                    }
+                }
+                catch (Exception ex) { workerFailure = ex; ready.Set(); }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            try {
+                worker.Start();
+                PumpUntil(() => ready.WaitOne(0), 5000, "Processing STA did not initialize");
+                if (workerFailure != null) throw workerFailure;
+                Call(handlerType, null, "ShowActiveForm");
+                PumpUntil(() => visible.WaitOne(0), 5000, "Processing form was not shown");
+                Equal(ownerThread, shownThread);
+                Require(ownerThread != Thread.CurrentThread.ManagedThreadId, "Test did not use another STA");
+                processing.BeginInvoke((Action)(() => processing.Close()));
+                PumpUntil(() => !worker.IsAlive, 5000, "Processing STA did not close");
+                if (workerFailure != null) throw workerFailure;
+                // An activation after removal must not recreate a form handle.
+                Call(handlerType, null, "ShowActiveForm");
+                Require(processing.IsDisposed, "Disposed processing form was revived");
+            }
+            finally {
+                try {
+                    if (processing != null && !processing.IsDisposed)
+                        processing.BeginInvoke((Action)(() => processing.Close()));
+                    PumpUntil(() => !worker.IsAlive, 5000, "Processing STA leaked");
+                }
+                finally {
+                    Control.CheckForIllegalCrossThreadCalls = oldChecks;
+                    Set(program, null, "MainForm", oldMain);
+                    Set(program, null, "QueueHandler", oldHandler);
+                }
+            }
+        }
+    }
+
     static partial void RunConversionOptionTests();
     static partial void RunConverterTests() {
         Test("O043.LinkLabelPreservesConfiguredColorsAcrossHover", () => {
@@ -149,6 +219,7 @@ internal static partial class AuditRegression {
             }
             finally { control.Dispose(); }
         });
+        Test("PAR_03_005.ShowProcessingFormOnOwnerThread", ShowProcessingFormOnOwnerThread);
         Test("D006.QuickCloseCompletesAfterCleanup", () => CloseLiveTransfer("quick"));
         Test("D006.ConverterCloseCompletesAfterCleanup", () => CloseLiveTransfer("converter"));
         Test("D006.ExtendedCloseCompletesAfterCleanup", () => CloseLiveTransfer("extended"));

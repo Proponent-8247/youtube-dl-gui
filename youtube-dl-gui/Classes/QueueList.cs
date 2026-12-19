@@ -32,6 +32,12 @@ internal sealed class QueueList<T> : List<T> {
         }
     }
 
+    public bool ContainsItem(T item) {
+        lock (SyncRoot) {
+            return this.Contains(item);
+        }
+    }
+
     public bool TryPeek(out T item) {
         lock (SyncRoot) {
             if (this.Count == 0) {

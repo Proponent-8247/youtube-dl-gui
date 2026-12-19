@@ -69,6 +69,27 @@ public partial class MessageHandler : Form {
         return Updater.IsExpectedUpdaterProcess((int)ProcessId);
     }
 
+    private static void ShowActiveForm() {
+        Form? target = Program.MainForm;
+        bool processing = target is null;
+        if (processing && !Program.RunningActions.TryPeek(out target)) return;
+        if (target is null) return;
+        // Running forms can belong to a dedicated batch STA. Do not create
+        // handles or inspect visibility on the message-handler thread.
+        try {
+            target.BeginInvoke((Action)(() => {
+                if (target.IsDisposed || target.Disposing) return;
+                if (processing && !Program.RunningActions.ContainsItem(target)) return;
+                if (!processing && !ReferenceEquals(Program.MainForm, target)) return;
+                if (!target.Visible) target.Show();
+                target.Activate();
+            }));
+        }
+        catch (InvalidOperationException) {
+            // The selected form can close between peek and BeginInvoke.
+        }
+    }
+
     [DebuggerStepThrough]
     protected override void WndProc(ref Message m) {
         switch (m.Msg) {
@@ -92,12 +113,7 @@ public partial class MessageHandler : Form {
 
             // WM_SHOWFORM is a custom message.
             case CopyData.WM_SHOWFORM when AcceptMessages: {
-                if (Program.MainForm is not null) {
-                    Program.MainForm.Activate();
-                }
-                else if (Program.RunningActions.TryPeek(out Form RunningForm)) {
-                    RunningForm.Show();
-                }
+                ShowActiveForm();
                 m.Result = IntPtr.Zero;
             } break;
 
